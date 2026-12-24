@@ -3,8 +3,14 @@
 // after a round: GLOW = matching picture highlighted on both cards, HOLD = its reverse stays open, then the next round
 const WAIT = 90000, MAXP = 6, READY = 4000, GLOW = 1500, HOLD = 5000, GRACE = 1500, FINISH = 30 * 60000;
 const DEF = { c: 10, s: 10, w: 3, limit: 20 };           // correct, speed bonus (max), wrong tap (minus), seconds
-const ROUNDS = [[28, '28 राउंड (पूरा)'], [20, '20 राउंड (छोटा)']];   // 57 cards, 2 new cards a round: 28 rounds is the whole pack
-const slot = n => n === 28 ? 40 : n;                       // the database rules know the boards 20, 40 and 56, so 28-round scores are kept in 40
+// the three games. 57 cards with 2 new cards a round: 28 rounds is the whole pack. 500 = the first player to reach 500 points ends the game
+const ROUNDS = [[14, '14 राउंड'], [28, '28 राउंड'], [500, '500 अंक']];
+const ABOUT = { 14: 'छोटा गेम। 14 राउंड, फिर रिज़ल्ट।', 28: 'पूरा गेम। 28 राउंड, कोई कार्ड दोबारा नहीं।', 500: 'जो खिलाड़ी सबसे पहले 500 अंक बनाए, वही जीते और गेम वहीं खत्म।' };
+const size = (id, md) => id === 500 ? { rounds: md === 'classic' ? 100 : 60, goal: 500 } : { rounds: id };   // a 500 game also stops after this many rounds
+const kind = m => m.goal || m.rounds;
+const lastOf = R => R.s?.end || R.meta.rounds;             // s.end = the round in which somebody reached the goal
+const slot = n => ({ 14: 20, 28: 40, 500: 56 })[n] || n;    // the database rules know the boards 20, 40 and 56
+const onBoard = (x, n) => n === 500 ? x?.g === 500 : x?.n === n && !x.g;
 const MODES = { classic: ['Classic Battle', 'जो सबसे पहले सही चित्र दबाए, राउंड उसी का। समय की सीमा नहीं।'], speed: ['Speed Challenge', 'घड़ी चलेगी। हर सही जवाब पर अंक, जितना जल्दी उतना ज़्यादा।'] };
 const CLASSIC_CAP = 120;                                 // a classic round closes by itself after this many seconds
 const TWINS = [[51, 52], [47, 48], [28, 29, 30]];        // pictures that look almost the same in print
@@ -82,7 +88,17 @@ function deckPairs(seed, R) {
   return best;
 }
 // rooms made before this change keep the old way: one card stays for the next round
-const roomPairs = m => m.v === 2 ? deckPairs(m.seed, m.rounds) : (o => Array.from({ length: m.rounds }, (_, i) => [o[i], o[i + 1]]))(deckOrder(m.seed));
+// a long game goes through the pack again and again; the end of one pass and the start of the next share no card
+function deckLaps(seed, R) {
+  const out = [];
+  for (let lap = 0; out.length < R; lap++) {
+    const tail = out.slice(-4).flat();
+    let p; for (let k = 0; k < 40; k++) { p = deckPairs(seed + lap * 1009 + k * 9973, 28); if (!p.slice(0, 4).flat().some(c => tail.includes(c))) break; }
+    out.push(...p);
+  }
+  return out.slice(0, R);
+}
+const roomPairs = m => m.goal ? deckLaps(m.seed, m.rounds) : m.v >= 2 ? deckPairs(m.seed, m.rounds) : (o => Array.from({ length: m.rounds }, (_, i) => [o[i], o[i + 1]]))(deckOrder(m.seed));
 const botPlay = (seed, n, limit) => { const r = rng(seed + n * 7919); r(); return r() < .82 ? { w: r() < .2 ? 1 : 0, t: Math.round(limit * 1000 * (.28 + r() * .55)) } : { w: 1, t: -1 }; };
 
 /* ---------- marks ---------- */
@@ -95,24 +111,28 @@ function firstIn(R, n) {
   if (R.s?.bot) { const b = botFor(R.meta, n); l.push({ id: BOT, ...b }); }
   return l.filter(a => a.t >= 0).sort((a, b) => a.t - b.t || (a.id < b.id ? -1 : 1))[0] || null;
 }
-function tally(R, upto) {
+function tally(R, upto, till = upto === R.s?.end ? R.s.et : undefined) {   // till: how far the round has run (the computer's later answer does not count)
   const m = R.meta, people = vals(R.players).map(([id, p]) => ({ id, ...p }));
   if (R.s?.bot) people.push({ id: BOT, name: 'कंप्यूटर', j: 9e15 });
   for (const p of people) {
-    Object.assign(p, { m: 0, r: 0, w: 0, ms: 0, last: null });
+    Object.assign(p, { m: 0, r: 0, w: 0, ms: 0, last: null, hit: 1e12 });
     for (let n = 1; n <= upto; n++) {
       let a = p.id === BOT ? botFor(m, n) : R.answers?.['r' + n]?.[p.id];
+      if (a && p.id === BOT && n === upto && till != null && !(a.t >= 0 && a.t <= till)) a = null;
       if (a && m.mode === 'classic') { const f = firstIn(R, n); if (p.id === BOT) a = f?.id === BOT ? a : null; else if (f?.id !== p.id) a = { w: a.w, t: -1 }; }
       if (n === upto) p.last = a ? mark(a, m) : 0;
       if (!a) continue;
       p.m += mark(a, m); p.w += a.w;
       if (a.t >= 0) { p.r++; p.ms += a.t; }
+      if (m.goal && p.m >= m.goal && p.hit === 1e12) p.hit = n * 1e6 + Math.max(0, a.t);
     }
     p.m = Math.max(0, p.m);
   }
-  return people.sort(byRank);
+  return people.sort((a, b) => a.hit - b.hit || byRank(a, b));
 }
-const byRank = (a, b) => b.m - a.m || a.w - b.w || a.ms - b.ms;
+// saved scores of a 500 game (g): whoever got there in fewer rounds is ahead
+const goalKey = x => !x.g ? 0 : x.m >= x.g ? x.n : 1e6;
+const byRank = (a, b) => goalKey(a) - goalKey(b) || b.m - a.m || a.w - b.w || a.ms - b.ms;
 
 /* ---------- events ---------- */
 const evList = () => vals(events).map(([id, e]) => ({ id, ...e })).sort((a, b) => b.start - a.start);
@@ -125,7 +145,7 @@ const when = e => `${dt(e.start)}, ${tm(e.start)} से ${dt(e.end) === dt(e.st
 const roundName = n => (ROUNDS.find(r => r[0] === n) || [n, n + ' राउंड'])[1];
 
 /* ---------- home ---------- */
-let pick = 28, mode = 'speed';
+let pick = 14, mode = 'speed';
 const modeSeg = m => `<div class="seg">${vals(MODES).map(([k, x]) => `<button type="button" data-m="${k}" aria-pressed="${k === m}">${x[0]}</button>`).join('')}</div>`;
 const modeName = m => MODES[m || 'speed'][0];
 async function home() {
@@ -135,18 +155,18 @@ async function home() {
   const done = reg?.room && ph === 'live' ? await S.get(`results/${e.id}/${S.uid}`) : null;
   let main;
   if (ph === 'live') {
-    main = `<div class="box stack"><h2>${esc(e.name)} अभी चालू है</h2><p class="mu">${when(e)}. ${modeName(e.mode)}, ${roundName(e.rounds)}.</p>
+    main = `<div class="box stack"><h2>${esc(e.name)} अभी चालू है</h2><p class="mu">${when(e)}. ${modeName(e.mode)}, ${roundName(kind(e))}.</p>
       ${done ? `<p class="big num" style="margin:0">आपके अंक: ${done.m}</p><p class="mu">आप खेल चुके हैं। रिज़ल्ट ${tm(e.end)} के बाद खुलेगा।</p>`
         : reg?.room ? `<button class="b" id="resume">गेम जारी रखें</button>`
         : reg ? `<button class="b" id="evplay">इवेंट खेलें</button><p class="mu">एक ही मौका मिलेगा। शुरू करने से पहले इंटरनेट जाँच लें।</p>`
         : `<button class="b" id="evreg">रजिस्टर करके खेलें</button>`}</div>
       <p class="mu">इवेंट के समय ओपन गेम बंद रहता है।</p>`;
   } else {
-    main = (ph === 'soon' ? `<div class="box stack"><h2>${esc(e.name)}</h2><p class="mu">${when(e)}. ${roundName(e.rounds)}.</p>
+    main = (ph === 'soon' ? `<div class="box stack"><h2>${esc(e.name)}</h2><p class="mu">${when(e)}. ${roundName(kind(e))}.</p>
       ${reg ? `<p style="margin:0;font-weight:700;color:var(--ok)">आपका रजिस्ट्रेशन हो गया है। समय पर इसी फोन से आइए।</p>` : `<button class="b" id="evreg">इवेंट में रजिस्टर करें</button>`}</div>` : '')
       + `<div class="stack"><h2>${ph === 'soon' ? 'तब तक प्रैक्टिस' : 'ओपन गेम'}</h2>
       ${modeSeg(mode)}<p class="mu" id="mt">${MODES[mode][1]}</p>
-      <div class="seg">${ROUNDS.map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === pick}">${t}</button>`).join('')}</div>
+      <div class="seg">${ROUNDS.map(([n, t]) => `<button data-r="${n}" aria-pressed="${n === pick}">${t}</button>`).join('')}</div><p class="mu" id="rt">${ABOUT[pick]}</p>
       <button class="b" id="quick">खेलें</button>
       <div class="row"><button class="b g" id="mk">दोस्तों का रूम बनाएँ</button><button class="b g" id="jn">रूम कोड डालें</button></div>
       <p class="mu">2 से 6 खिलाड़ी। 90 सेकंड में कोई न आए तो कंप्यूटर खेलेगा।</p></div>`;
@@ -159,13 +179,13 @@ async function home() {
     <div class="row"><button class="b g" id="res">रिज़ल्ट और लीडरबोर्ड</button><button class="b g" id="learn">57 चित्र सीखें</button></div>
     <button class="link" id="adm" style="color:var(--mute);justify-self:center">एडमिन</button></div></section>`);
   on('[data-m]', b => { mode = b.dataset.m; $('#mt').textContent = MODES[mode][1]; $$('[data-m]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
-  on('[data-r]', b => { pick = +b.dataset.r; $$('[data-r]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
+  on('[data-r]', b => { pick = +b.dataset.r; $('#rt').textContent = ABOUT[pick]; $$('[data-r]').forEach(x => x.setAttribute('aria-pressed', x === b)); });
   const bind = (id, fn) => { const b = $('#' + id); if (b) b.onclick = fn; };
   bind('who', () => signup(null, home)); bind('res', () => results()); bind('learn', () => learn()); bind('adm', admin);
   bind('quick', () => need(() => match(null, pick, mode)));
   bind('mk', () => need(() => makeRoom(pick, mode)));
   bind('jn', () => need(joinCode));
-  bind('evreg', () => signup(e, home)); bind('evplay', () => match(e, e.rounds)); bind('resume', () => enter(reg.room, e));
+  bind('evreg', () => signup(e, home)); bind('evplay', () => match(e, kind(e))); bind('resume', () => enter(reg.room, e));
 }
 const need = fn => me ? fn() : signup(null, fn);
 
@@ -204,7 +224,7 @@ async function create(rounds, e, id, at, priv, md) {
   md = e ? e.mode || 'speed' : md;
   const old = await S.get('rooms/' + id);
   if (old) return false;
-  await S.set(`rooms/${id}/meta`, { v: 2, rounds, seed: Math.floor(Math.random() * 1e9), at, priv: !!priv, host: S.uid, ev: e?.id || '', mode: md, limit: md === 'classic' ? CLASSIC_CAP : e?.limit || DEF.limit, c: e?.c ?? DEF.c, s: e?.s ?? DEF.s, w: e?.w ?? DEF.w });
+  await S.set(`rooms/${id}/meta`, { v: 2, ...size(rounds, md), seed: Math.floor(Math.random() * 1e9), at, priv: !!priv, host: S.uid, ev: e?.id || '', mode: md, limit: md === 'classic' ? CLASSIC_CAP : e?.limit || DEF.limit, c: e?.c ?? DEF.c, s: e?.s ?? DEF.s, w: e?.w ?? DEF.w });
   await S.set(`rooms/${id}/s`, { n: 0, at });
   return true;
 }
@@ -285,11 +305,15 @@ function frame() {
     return;
   }
   if (g.e && !g.claimed) { g.claimed = 1; S.tx(`regu/${g.e.id}/${S.uid}`, c => c && !c.room ? { ...c, room: g.id } : c === null ? null : undefined).catch(() => {}); }
-  if (n > m.rounds && now >= at) return final(R);
-  const playing = now >= at && n <= m.rounds;
+  const last = lastOf(R);
+  if (n > last && now >= at) return final(R);
+  const playing = now >= at && n <= last;
   if (S.demo) simulate(R, n, playing, now);
   drawGame(R, playing ? n : n - 1, playing, now);
+  // an answer can arrive just after the round was closed: the goal is checked again while the card is being read
+  if (m.goal && !R.s.end && !playing && n > 1 && g.ending !== n && tally(R, n - 1).some(p => p.m >= m.goal)) { g.ending = n; step(n, c => c.end ? undefined : { ...c, end: n - 1 }).finally(() => setTimeout(() => { if (g.ending === n) g.ending = 0; }, 1000)); }
   if (!playing) return;
+  const won = m.goal && tally(R, n, now - at).some(p => p.m >= m.goal);
   const sec = Math.ceil((at + m.limit * 1000 - now) / 1000);
   const open = g.sent !== n && !R.answers?.['r' + n]?.[S.uid];
   sfx.mood(m.mode === 'classic' ? (now - at > 10000 ? 'rise' : 'round') : open && sec <= 5 ? 'thrill' : 'round');
@@ -299,8 +323,8 @@ function frame() {
   const first = m.mode === 'classic' && firstIn(R, n);
   const all = live.length && live.every(p => ans[p[0]]);
   // speed: the clock always runs out, even when everyone has answered. classic has no clock: the first right answer ends the round
-  if ((all && (up || m.mode === 'classic')) || (first && now - at >= first.t) || now > at + m.limit * 1000 + GRACE) {
-    if (g.moving !== n) { g.moving = n; step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD })).finally(() => setTimeout(() => { if (g.moving === n) g.moving = 0; }, 1500)); }
+  if (won || (all && (up || m.mode === 'classic')) || (first && now - at >= first.t) || now > at + m.limit * 1000 + GRACE) {
+    if (g.moving !== n) { g.moving = n; step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD, ...(won ? { end: n, et: now - at } : {}) })).finally(() => setTimeout(() => { if (g.moving === n) g.moving = 0; }, 1500)); }
   }
 }
 const start = bot => step(0, c => ({ ...c, n: 1, at: S.now() + READY, bot: bot ? 1 : 0 }));
@@ -312,7 +336,7 @@ function drawWait(R, live, now) {
     go('lobby', `<header class="hero"><div class="in top"><h1 style="font-size:32px">खिलाड़ियों का इंतज़ार</h1><button class="link" id="ex">बाहर</button></div></header>
       <section class="sheet" style="margin-top:16px"><div class="in stack">
       ${m.priv ? `<div class="box stack"><p class="mu">दोस्तों को यह कोड भेजें</p><div class="code">${room.id}</div><a class="b g" style="text-align:center;text-decoration:none;line-height:32px" target="_blank" rel="noopener" href="https://wa.me/?text=${encodeURIComponent('Jaina Dobble खेलें! रूम कोड: ' + room.id)}">WhatsApp पर भेजें</a></div>` : ''}
-      <div style="text-align:center"><div class="num" id="lf" style="font-size:88px;font-weight:800;color:var(--red);line-height:1"></div><p class="mu">सेकंड बाकी. ${modeName(m.mode)}, ${roundName(m.rounds)}</p></div>
+      <div style="text-align:center"><div class="num" id="lf" style="font-size:88px;font-weight:800;color:var(--red);line-height:1"></div><p class="mu">सेकंड बाकी. ${modeName(m.mode)}, ${roundName(kind(m))}</p></div>
       <ol class="rank" id="pl"></ol><div class="stack" id="wb"></div></div></section>`);
     $('#ex').onclick = () => { leave(true); home(); };
   }
@@ -348,14 +372,14 @@ function drawGame(R, n, playing, now) {
   const glow = !playing && !ready && R.s.at - now > HOLD;
   if ($('#nc')) $('#nc').textContent = Math.max(1, Math.ceil((R.s.at - now) / 1000));
   const ans = R.answers?.['r' + r] || {}, mine = ans[S.uid] || (g.sent === r ? {} : null);
-  const sig = [r, playing, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
+  const sig = [r, playing, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, R.s.end, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
   const part = ready ? 'c' + Math.max(1, Math.ceil((R.s.at - now) / 1000)) : (playing ? 'p' : 'x') + r;
   if (part !== g.part) { g.part = part; sfx.play(ready ? 'count' : playing ? 'go' : 'open', +part.slice(1)); }
   if (!playing) sfx.mood(ready ? 'count' : 'read');   // calm music while the meaning is read
   if (sig === g.drawn) return;
   const newRound = g.cards !== r + (ready ? 'c' : '');
   g.drawn = sig;
-  $('#rn').textContent = `${r}/${m.rounds}`;
+  $('#rn').textContent = m.goal ? `राउंड ${r}` : `${r}/${m.rounds}`;
   const t = tally(R, playing ? r - 1 : n);
   $('#ps').innerHTML = [...t].sort((a, b) => (b.id === S.uid) - (a.id === S.uid)).map(p => `<span class="${p.id === S.uid ? 'me' : ''} ${playing && ans[p.id] ? 'ok' : ''}" ${p.off ? 'style="opacity:.5"' : ''}>${esc(p.name.split(' ')[0])} <b>${p.m}</b>${!playing && !ready ? ` (${p.last > 0 ? '+' : ''}${p.last})` : ''}</span>`).join('');
   if (newRound) {
@@ -369,7 +393,7 @@ function drawGame(R, n, playing, now) {
   const say = $('#say'); say.className = 'say';
   drawReverse(R, r, playing || ready || glow, key);
   if (!playing && !ready) $$(`#game [data-s="${key}"]`).forEach(x => x.className = 'y');
-  if (ready) { const c = Math.max(1, Math.ceil((R.s.at - now) / 1000)); $$('.cnt').forEach(x => x.textContent = c); say.textContent = R.s.bot ? 'कंप्यूटर के साथ मुकाबला। तैयार?' : 'सब तैयार? दोनों कार्ड में एक जैसा चित्र दबाएँ।'; return; }
+  if (ready) { const c = Math.max(1, Math.ceil((R.s.at - now) / 1000)); $$('.cnt').forEach(x => x.textContent = c); say.textContent = m.goal ? `जो पहले ${m.goal} अंक बनाए, वही जीतेगा!` : R.s.bot ? 'कंप्यूटर के साथ मुकाबला। तैयार?' : 'सब तैयार? दोनों कार्ड में एक जैसा चित्र दबाएँ।'; return; }
   if (playing) {
     if (mine) { say.textContent = g.hit === r ? 'सही! समय पूरा होने पर उत्तर और अर्थ दिखेगा।' : '3 गलत टैप। समय पूरा होने पर उत्तर दिखेगा।'; say.classList.add(g.hit === r ? 'good' : 'bad'); }
     else if (g.wrong) { say.textContent = `गलत चित्र (−${m.w})। ${3 - g.wrong} मौके बाकी।`; say.classList.add('bad'); }
@@ -380,7 +404,7 @@ function drawGame(R, n, playing, now) {
   const f = firstIn(R, r), fn = f && t.find(p => p.id === f.id)?.name;
   say.innerHTML = `<img src="${pic(`sym/${key}.webp`)}" alt=""><span>${NAMES[key - 1]}<br><small>${got ? `आपको +${my.last}` : m.mode === 'classic' && fn ? 'राउंड ' + esc(fn) + ' का' : 'आपसे छूट गया'}${fn && m.mode !== 'classic' ? `. सबसे तेज़: ${esc(fn)}` : ''}</small></span>`;
   say.classList.add(got ? 'good' : 'bad');
-  
+  if (R.s.end === r) { say.textContent = `${t[0].name} ने ${m.goal} अंक पूरे कर लिए!`; say.className = 'say good'; }
 }
 /* The back of the matching card. It opens only after the round is over and the picture was highlighted. */
 function drawReverse(R, r, hide, id) {
@@ -389,7 +413,7 @@ function drawReverse(R, r, hide, id) {
   if (hide) return;
   rv.innerHTML = `<div class="rh"><img src="${pic(`sym/${id}.webp`)}" alt=""><div><b>${NAMES[id - 1]}</b><small>सही चित्र</small></div></div>
     <div class="rt">${BAD_TEXT.includes(id) ? '<p>इस कार्ड का सही विवरण अभी आना बाकी है।</p>' : `<img src="${pic(`text/${id}.webp`)}" alt="${NAMES[id - 1]} का विवरण">`}</div>
-    <div class="row"><p class="nx">${r === R.meta.rounds ? 'रिज़ल्ट' : 'अगला राउंड'} <b id="nc">${HOLD / 1000}</b> सेकंड में</p></div>`;
+    <div class="row"><p class="nx">${r === lastOf(R) ? 'रिज़ल्ट' : 'अगला राउंड'} <b id="nc">${HOLD / 1000}</b> सेकंड में</p></div>`;
 }
 /* Offline test only: this browser also plays for the test players it added. */
 function simulate(R, n, playing, now, id0 = room.id) {
@@ -406,7 +430,7 @@ async function saveTest(id, R, t) {   // test players also fill the student list
     if (await S.get(`results/${ev}/${u}`)) continue;
     const mob = '9000' + String(Math.floor(Math.random() * 1e6)).padStart(6, '0');
     await S.set(`regs/${ev}/${mob}`, { name: p.name, uid: u, at: S.now() });
-    await S.set(`results/${ev}/${u}`, { name: p.name, d: mob.slice(-2), m: p.m, r: p.r, w: p.w, ms: p.ms, at: S.now() });
+    await S.set(`results/${ev}/${u}`, { name: p.name, d: mob.slice(-2), m: p.m, r: p.r, w: p.w, ms: p.ms, at: S.now(), n: lastOf(R), ...(R.meta.goal ? { g: R.meta.goal } : {}) });
   }
 }
 /* Offline test only: many students arrive one after another through the same seating as real ones. */
@@ -416,7 +440,7 @@ async function sendCrowd(count) {
   const cur = currentEvent(), e = cur && phase(cur) === 'live' ? cur : null;
   crowdTick ||= setInterval(driveCrowd, 500);
   for (let i = 0; i < count; i++) {
-    const { id } = await seat(e, e ? e.rounds : 20, 'speed');
+    const { id } = await seat(e, e ? kind(e) : 14, 'speed');
     await S.set(`rooms/${id}/players/${S.uid}c${++crowdNo}`, { name: 'छात्र-' + crowdNo, j: S.now(), sim: S.uid });
     crowd.add(id);
     await new Promise(ok => setTimeout(ok, 60));
@@ -429,16 +453,16 @@ async function driveCrowd() {
     if (!R?.meta) { crowd.delete(id); continue; }
     const m = R.meta, { n, at } = R.s, now = S.now(), live = vals(R.players).filter(p => !p[1].off);
     if (n === 0) { if (live.length >= MAXP || now >= m.at) await step(0, c => ({ ...c, n: 1, at: S.now() + READY, bot: live.length < 2 ? 1 : 0 }), id); continue; }
-    if (n > m.rounds) { if (now >= at) { crowd.delete(id); if (m.ev) await saveTest(id, R, tally(R, m.rounds)); } continue; }
+    if (n > lastOf(R)) { if (now >= at) { crowd.delete(id); if (m.ev) await saveTest(id, R, tally(R, lastOf(R))); } continue; }
     if (now < at) continue;
     simulate(R, n, true, now, id);
-    if (now > at + m.limit * 1000 + 600) await step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD }), id);
+    if (now > at + m.limit * 1000 + 600) await step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD, ...(m.goal && tally(R, n).some(p => p.m >= m.goal) ? { end: n } : {}) }), id);
   }
 }
 function tap(el, id, key) {
   const g = room, R = g?.R; if (!R) return;
   const now = S.now(), { n, at } = R.s;
-  if (n > R.meta.rounds || now < at || now > at + R.meta.limit * 1000 || g.sent === n || R.answers?.['r' + n]?.[S.uid] || now < g.lockUntil || g.cards != n) return;
+  if (n > lastOf(R) || now < at || now > at + R.meta.limit * 1000 || g.sent === n || R.answers?.['r' + n]?.[S.uid] || now < g.lockUntil || g.cards != n) return;
   if (id === key) { g.hit = n; sfx.play('right'); el.className = 'z'; send(n, now - at); }
   else { g.wrong++; sfx.play('wrong'); g.lockUntil = now + 600; el.className = 'x'; setTimeout(() => { if (el.className === 'x') el.className = ''; }, 600); if (g.wrong >= 3) send(n, -1); }
   g.drawn = ''; frame();
@@ -446,25 +470,31 @@ function tap(el, id, key) {
 
 async function final(R) {
   const g = room; if (g.saved) return; g.saved = true;
-  const m = R.meta, t = tally(R, m.rounds), my = t.find(p => p.id === S.uid), e = g.e, pos = t.indexOf(my) + 1;
+  const m = R.meta, last = lastOf(R), extra = m.goal ? { n: last, g: m.goal } : { n: last }, t = tally(R, last), my = t.find(p => p.id === S.uid), e = g.e, pos = t.indexOf(my) + 1;
   leave(false);
-  const rec = { name: me.name, d: me.mob.slice(-2), m: my.m, r: my.r, w: my.w, ms: my.ms, at: S.now() };
+  const rec = { name: me.name, d: me.mob.slice(-2), m: my.m, r: my.r, w: my.w, ms: my.ms, at: S.now(), ...extra };
   let note = '';
   if (m.ev && S.demo) await saveTest(g.id, R, t);
   try {
     if (m.ev) { if (!await S.get(`results/${m.ev}/${S.uid}`)) await S.set(`results/${m.ev}/${S.uid}`, rec); note = `इवेंट का रिज़ल्ट ${tm(e?.end || events[m.ev].end)} के बाद खुलेगा।`; }
-    else { const k = `board/${m.mode === 'classic' ? 'c' : ''}${slot(m.rounds)}/${S.uid}`, o = await S.get(k); if (!o || rec.m > o.m) { await S.set(k, rec); note = 'लीडरबोर्ड में यह आपका सबसे अच्छा स्कोर है।'; } else note = `आपका सबसे अच्छा स्कोर ${o.m} है।`; }
+    else if (m.goal && my.m < m.goal) note = `लीडरबोर्ड में ${m.goal} अंक पूरे करने वाले ही आते हैं।`;
+    else {
+      const k = `board/${m.mode === 'classic' ? 'c' : ''}${slot(kind(m))}/${S.uid}`, o = await S.get(k);
+      if (m.goal) rec.m = 1120 - last;                     // on this board fewer rounds is better, and the database keeps the higher number
+      if (!o || rec.m > o.m) { await S.set(k, rec); note = 'लीडरबोर्ड में यह आपका सबसे अच्छा स्कोर है।'; }
+      else note = !onBoard(o, kind(m)) ? 'यह स्कोर लीडरबोर्ड में नहीं गया।' : m.goal ? `आपका सबसे अच्छा: ${o.n} राउंड में ${m.goal} अंक।` : `आपका सबसे अच्छा स्कोर ${o.m} है।`;
+    }
   } catch (x) { console.warn(x); note = 'अंक सेव नहीं हुए। इस स्क्रीन का फोटो लेकर एडमिन को भेजें।'; }
-  const seen = [...new Set(g.pairs.map(([a, b]) => common(a, b)))];
-  go('final', `<header class="hero"><div class="in"><h1>${pos === 1 ? 'आप जीत गए!' : `आप ${pos} नंबर पर रहे`}</h1><p>${my.m} अंक. ${m.rounds} में से ${my.r} सही.</p></div></header>
+  const seen = [...new Set(g.pairs.slice(0, last).map(([a, b]) => common(a, b)))];
+  go('final', `<header class="hero"><div class="in"><h1>${pos === 1 ? 'आप जीत गए!' : `आप ${pos} नंबर पर रहे`}</h1><p>${my.m} अंक. ${last} राउंड में से ${my.r} सही.</p></div></header>
     <section class="sheet" style="margin-top:18px"><div class="in stack">${rankList(t, true)}<p class="mu">${note}</p>
     <div class="row">${m.ev ? '' : '<button class="b" id="ag">फिर खेलें</button>'}<button class="b g" id="hm">होम</button></div>
     <h2 style="margin-top:10px">इस गेम के चित्र</h2><p class="mu">चित्र दबाकर अर्थ पढ़ें।</p>${gallery(seen)}</div></section>`);
   sfx.play(pos === 1 ? 'win' : 'end');
-  if ($('#ag')) $('#ag').onclick = () => match(null, m.rounds, m.mode);
+  if ($('#ag')) $('#ag').onclick = () => match(null, kind(m), m.mode);
   $('#hm').onclick = home; bindGal();
 }
-const rankList = (t, noMob) => t.length ? `<ol class="rank">${t.map((p, i) => `<li class="${p.id === S.uid ? 'me' : ''}"><span class="num">${i + 1}</span><span><b>${esc(p.name)}</b>${!noMob && p.d ? ` <span class="mu">(••${esc(p.d)})</span>` : ''}<small>${p.r} सही, ${p.w} गलत टैप${p.r ? `, औसत ${(p.ms / p.r / 1000).toFixed(1)} सेकंड` : ''}</small></span><span class="num">${p.m}</span></li>`).join('')}</ol>` : '<p class="mu">अभी कोई स्कोर नहीं है।</p>';
+const rankList = (t, noMob) => t.length ? `<ol class="rank">${t.map((p, i) => `<li class="${p.id === S.uid ? 'me' : ''}"><span class="num">${i + 1}</span><span><b>${esc(p.name)}</b>${!noMob && p.d ? ` <span class="mu">(••${esc(p.d)})</span>` : ''}<small>${p.r} सही, ${p.w} गलत टैप${p.r ? `, औसत ${(p.ms / p.r / 1000).toFixed(1)} सेकंड` : ''}</small></span><span class="num">${p.show ?? p.m}</span></li>`).join('')}</ol>` : '<p class="mu">अभी कोई स्कोर नहीं है।</p>';
 
 /* ---------- learn ---------- */
 const gallery = l => `<div class="gal">${l.map(i => `<button data-l="${i}"><img loading="lazy" src="${pic(`sym/${i}.webp`)}" alt="">${NAMES[i - 1]}</button>`).join('')}</div>`;
@@ -489,11 +519,11 @@ async function results(tab, evId) {
     if (phase(e) !== 'over') body = `<p class="big num">रिज़ल्ट ${dt(e.end)}, ${tm(e.end)} के बाद</p>`;
     else try { body = rankList(vals(await S.get('results/' + e.id)).map(([id, p]) => ({ id, ...p })).sort(byRank)); } catch (x) { body = '<p class="err">रिज़ल्ट नहीं खुला। इंटरनेट जाँचें।</p>'; }
     if (!rb.isConnected) return;
-    rb.innerHTML = `${l.length > 1 ? `<select id="es" aria-label="इवेंट चुनें">${l.map(x => `<option value="${x.id}" ${x.id === e.id ? 'selected' : ''}>${esc(x.name)}, ${dt(x.start)}</option>`).join('')}</select>` : ''}<div><h2>${esc(e.name)}</h2><p class="mu">${when(e)}. ${modeName(e.mode)}, ${roundName(e.rounds)}.</p></div>${body}`;
+    rb.innerHTML = `${l.length > 1 ? `<select id="es" aria-label="इवेंट चुनें">${l.map(x => `<option value="${x.id}" ${x.id === e.id ? 'selected' : ''}>${esc(x.name)}, ${dt(x.start)}</option>`).join('')}</select>` : ''}<div><h2>${esc(e.name)}</h2><p class="mu">${when(e)}. ${modeName(e.mode)}, ${roundName(kind(e))}.</p></div>${body}`;
     if ($('#es')) $('#es').onchange = ev => results('ev', ev.target.value);
   } else {
     const draw = async n => {
-      let b; try { b = rankList(vals(await S.top('board/' + (mode === 'classic' ? 'c' : '') + slot(n), 100)).map(([id, p]) => ({ id, ...p })).sort(byRank)); } catch (x) { b = '<p class="err">लीडरबोर्ड नहीं खुला। इंटरनेट जाँचें।</p>'; }
+      let b; try { b = rankList(vals(await S.top('board/' + (mode === 'classic' ? 'c' : '') + slot(n), 100)).filter(([, p]) => onBoard(p, n)).map(([id, p]) => ({ id, ...p, ...(p.g ? { show: p.n + ' राउंड' } : {}) })).sort(byRank)); } catch (x) { b = '<p class="err">लीडरबोर्ड नहीं खुला। इंटरनेट जाँचें।</p>'; }
       if (!rb.isConnected) return;
       rb.innerHTML = `${modeSeg(mode)}<div class="seg">${ROUNDS.map(([k, t]) => `<button data-b="${k}" aria-pressed="${k === n}">${t}</button>`).join('')}</div>${b}`;
       on('[data-b]', x => draw(+x.dataset.b), rb); on('[data-m]', x => { mode = x.dataset.m; draw(n); }, rb);
@@ -521,20 +551,20 @@ async function panel(tab, arg) {
 }
 async function adEvents(el) {
   const l = evList(), label = { soon: 'आने वाला', live: 'अभी चालू', over: 'पूरा हुआ' };
-  el.innerHTML = `<button class="b" id="ne">नया इवेंट सेट करें</button><p class="mu">इवेंट के समय सिर्फ इवेंट खेला जाएगा। कोई इवेंट न हो तो ओपन गेम चलेगा।</p>${A.demo ? '<button class="b g" id="wipe">सारा टेस्ट डेटा साफ करें</button>' : ''}` + (l.length ? l.map(e => `<div class="box stack"><div><h3>${esc(e.name)}</h3><p class="mu">${when(e)}<br>${modeName(e.mode)}, ${roundName(e.rounds)}${e.mode === 'classic' ? '' : `, ${e.limit} सेकंड`}. ${e.closed ? 'रिज़ल्ट होम से हटाया गया' : label[phase(e)]}</p></div>
+  el.innerHTML = `<button class="b" id="ne">नया इवेंट सेट करें</button><p class="mu">इवेंट के समय सिर्फ इवेंट खेला जाएगा। कोई इवेंट न हो तो ओपन गेम चलेगा।</p>${A.demo ? '<button class="b g" id="wipe">सारा टेस्ट डेटा साफ करें</button>' : ''}` + (l.length ? l.map(e => `<div class="box stack"><div><h3>${esc(e.name)}</h3><p class="mu">${when(e)}<br>${modeName(e.mode)}, ${roundName(kind(e))}${e.mode === 'classic' ? '' : `, ${e.limit} सेकंड`}. ${e.closed ? 'रिज़ल्ट होम से हटाया गया' : label[phase(e)]}</p></div>
     <div class="row"><button class="b g s" data-e="${e.id}">बदलें</button><button class="b g s" data-s="${e.id}">स्टूडेंट</button>${phase(e) !== 'over' ? `<button class="b g s" data-c="${e.id}">मैसेज कॉपी</button>` : `<button class="b g s" data-h="${e.id}">${e.closed ? 'रिज़ल्ट फिर दिखाएँ' : 'लीडरबोर्ड पर लौटें'}</button>`}${phase(e) === 'live' ? `<button class="b g s" data-end="${e.id}">अभी समाप्त करें</button>` : ''}<button class="b g s" data-d="${e.id}">हटाएँ</button></div></div>`).join('') : '');
   $('#ne').onclick = () => evForm();
   if ($('#wipe')) $('#wipe').onclick = () => ask('इस फोन का सारा टेस्ट डेटा हटाएँ?', 'हटाएँ', async () => { for (const p of ['events', 'regs', 'regu', 'results', 'rooms', 'lobby', 'board', 'players']) await S.set(p, null); setTimeout(() => panel('ev'), 100); });
   const refresh = () => setTimeout(() => page === 'admin' && panel('ev'), 250), up = async (id, p) => { const { id: _, ...e } = l.find(x => x.id === id); await A.set('events/' + id, { ...e, ...p }); refresh(); };
   on('[data-e]', b => evForm(l.find(x => x.id === b.dataset.e)), el); on('[data-s]', b => panel('st', b.dataset.s), el);
-  on('[data-c]', b => { const e = l.find(x => x.id === b.dataset.c); copy(b, `${e.name} (Jaina Dobble)\n${when(e)}\n${roundName(e.rounds)}\nनाम और मोबाइल से पहले रजिस्टर करें:\n${location.href.split('#')[0]}`); }, el);
+  on('[data-c]', b => { const e = l.find(x => x.id === b.dataset.c); copy(b, `${e.name} (Jaina Dobble)\n${when(e)}\n${roundName(kind(e))}\nनाम और मोबाइल से पहले रजिस्टर करें:\n${location.href.split('#')[0]}`); }, el);
   on('[data-h]', b => up(b.dataset.h, { closed: !events[b.dataset.h].closed }), el);
   on('[data-end]', b => ask('इवेंट अभी समाप्त करें?', 'समाप्त करें', () => up(b.dataset.end, { end: A.now() })), el);
   on('[data-d]', b => ask('इवेंट, रजिस्ट्रेशन और रिज़ल्ट हमेशा के लिए हटाएँ?', 'हटाएँ', async () => { for (const p of ['results/', 'regs/', 'regu/', 'events/']) await A.set(p + b.dataset.d, null); refresh(); }), el);
 }
 function evForm(e) {
   const s = local(e?.start || S.now() + 86400000), f = local(e?.end || S.now() + 86400000 + 3600000), st = e ? s.t : '20:00', ft = e ? f.t : '21:00';
-  let rounds = e?.rounds || 28, md = e?.mode || 'speed';
+  let rounds = e ? kind(e) : 28, md = e?.mode || 'speed';
   openDlg(`<form class="stack" id="ef"><h2>${e ? 'इवेंट बदलें' : 'नया इवेंट'}</h2><label>इवेंट का नाम<input id="en" maxlength="50" required value="${esc(e?.name)}"></label>
     <label>तारीख<input id="ed" type="date" required value="${s.d}"></label><div class="two"><label>शुरू<input id="e1" type="time" required value="${st}"></label><label>समाप्त<input id="e2" type="time" required value="${ft}"></label></div>
     ${modeSeg(md)}<p class="mu">इवेंट के लिए Speed Challenge बेहतर है: Classic में अंक साथ वाले खिलाड़ियों पर निर्भर होते हैं।</p>
@@ -549,8 +579,8 @@ function evForm(e) {
     if (end <= start) return $('#ee').textContent = 'समाप्ति का समय शुरू होने के बाद रखें।';
     const id = e?.id || 'e' + Date.now().toString(36), clash = evList().find(x => x.id !== id && !x.closed && start < x.end && end > x.start);
     if (clash) return $('#ee').textContent = `इस समय "${clash.name}" पहले से सेट है।`;
-    if (e && phase(e) === 'live' && (rounds !== e.rounds || md !== (e.mode || 'speed') || +$('#el').value !== e.limit)) return $('#ee').textContent = 'चालू इवेंट में गेम का तरीका, राउंड या सेकंड नहीं बदल सकते।';
-    try { await A.set('events/' + id, { name: $('#en').value.trim(), start, end, rounds, mode: md, limit: +$('#el').value, c: +$('#ec').value, s: +$('#eb').value, w: +$('#ew').value, closed: false }); dlg.close(); setTimeout(() => panel('ev'), 250); } catch (x) { $('#ee').textContent = 'सेव नहीं हुआ।'; }
+    if (e && phase(e) === 'live' && (rounds !== kind(e) || md !== (e.mode || 'speed') || +$('#el').value !== e.limit)) return $('#ee').textContent = 'चालू इवेंट में गेम का तरीका, राउंड या सेकंड नहीं बदल सकते।';
+    try { await A.set('events/' + id, { name: $('#en').value.trim(), start, end, ...size(rounds, md), mode: md, limit: +$('#el').value, c: +$('#ec').value, s: +$('#eb').value, w: +$('#ew').value, closed: false }); dlg.close(); setTimeout(() => panel('ev'), 250); } catch (x) { $('#ee').textContent = 'सेव नहीं हुआ।'; }
   };
 }
 const copy = (b, t) => navigator.clipboard.writeText(t).then(() => { const o = b.textContent; b.textContent = 'कॉपी हो गया'; setTimeout(() => b.textContent = o, 1500); }).catch(() => openDlg(`<div class="stack"><textarea rows="8" style="width:100%" readonly>${esc(t)}</textarea><button class="b" data-x>बंद करें</button></div>`));
@@ -583,21 +613,21 @@ function adRooms(el) {
   const draw = () => {
     if (!$('#rl')) return;
     const now = A.now(), l = vals(all).filter(([, R]) => R.meta && R.s && now - R.meta.at < 3 * 3600000).map(([id, R]) => {
-      const n = R.s.n, done = n > R.meta.rounds && now >= R.s.at, stale = !done && now - R.s.at > 300000;
+      const n = R.s.n, done = n > lastOf(R) && now >= R.s.at, stale = !done && now - R.s.at > 300000;
       return { id, R, n, k: done || stale ? 2 : n ? 1 : 0, stale, p: vals(R.players).sort((a, b) => a[1].j - b[1].j) };
     }).filter(x => x.p.length).sort((a, b) => a.k - b.k || a.R.meta.at - b.R.meta.at);
     const c = k => l.filter(x => x.k === k), who = a => a.reduce((t, x) => t + x.p.filter(p => !p[1].off).length, 0);
     $('#rs').innerHTML = [['इंतज़ार में', 0], ['खेल रहे हैं', 1], ['पूरे हुए', 2]].map(([t, k]) => `<b class="big num">${c(k).length}</b> रूम ${t}${k < 2 ? ` (${who(c(k))} खिलाड़ी)` : ''}`).join('<br>');
-    $('#rl').innerHTML = l.slice(0, 80).map(({ id, R, n, k, stale, p }) => `<div class="box"><div class="row" style="justify-content:space-between"><h3>रूम ${esc(id.slice(-4))}</h3><b>${k === 0 ? `${Math.max(0, Math.ceil((R.meta.at - now) / 1000))} सेकंड बाकी` : k === 1 ? `राउंड ${Math.min(n, R.meta.rounds)}/${R.meta.rounds}` : stale ? 'बीच में छूटा' : 'पूरा'}</b></div>
+    $('#rl').innerHTML = l.slice(0, 80).map(({ id, R, n, k, stale, p }) => `<div class="box"><div class="row" style="justify-content:space-between"><h3>रूम ${esc(id.slice(-4))}</h3><b>${k === 0 ? `${Math.max(0, Math.ceil((R.meta.at - now) / 1000))} सेकंड बाकी` : k === 1 ? `राउंड ${Math.min(n, lastOf(R))}${R.meta.goal ? `, ${R.meta.goal} अंक तक` : '/' + R.meta.rounds}` : stale ? 'बीच में छूटा' : 'पूरा'}</b></div>
       <p class="mu">${p.length}/6: ${p.map(([, x]) => x.off ? `<s>${esc(x.name)}</s>` : esc(x.name)).join(', ')}${R.s.bot ? ', कंप्यूटर' : ''}</p></div>`).join('') || '<p class="mu">अभी कोई रूम नहीं है।</p>';
   };
   const un = A.on('rooms', v => { all = v || {}; draw(); }), t = setInterval(draw, 1000);
   unRooms = () => { un(); clearInterval(t); };
 }
 async function adOpen(el) {
-  const [p, ...b] = await Promise.all([A.get('players'), ...['c20', 'c40', '20', '40'].map(r => A.get('board/' + r))]);
-  el.innerHTML = `<p class="mu">सभी खिलाड़ी और उनका सबसे अच्छा ओपन स्कोर (C = Classic, S = Speed)।</p>`;
-  table(el, ['नाम', 'मोबाइल', 'C20', 'C28', 'S20', 'S28'], vals(p).sort((x, y) => y[1].at - x[1].at).map(([u, x]) => [x.name, x.mob, ...b.map(o => o?.[u]?.m ?? '–')]), 'open-players');
+  const [p, ...b] = await Promise.all([A.get('players'), ...['c20', 'c40', 'c56', '20', '40', '56'].map(r => A.get('board/' + r))]);
+  el.innerHTML = `<p class="mu">सभी खिलाड़ी और उनका सबसे अच्छा ओपन स्कोर (C = Classic, S = Speed)। 500 वाले गेम में दिखता है कि कितने राउंड में 500 अंक पूरे हुए।</p>`;
+  table(el, ['नाम', 'मोबाइल', 'C14', 'C28', 'C500', 'S14', 'S28', 'S500'], vals(p).sort((x, y) => y[1].at - x[1].at).map(([u, x]) => [x.name, x.mob, ...b.map((o, i) => { const v = o?.[u], k = [14, 28, 500][i % 3]; return !onBoard(v, k) ? '–' : v.g ? v.n + ' राउंड' : v.m; })]), 'open-players');
   el.insertAdjacentHTML('beforeend', `<div class="row"><button class="b g" id="cb">लीडरबोर्ड खाली करें</button><button class="b g" id="cr">पुराने रूम साफ करें</button></div>`);
   $('#cb').onclick = () => ask('पूरा ओपन लीडरबोर्ड हमेशा के लिए खाली करें?', 'खाली करें', async () => { await A.set('board', null); panel('op'); });
   $('#cr').onclick = () => ask('सभी रूम हटाएँ? अभी चल रहे गेम भी बंद हो जाएँगे।', 'साफ करें', async () => { await A.set('rooms', null); await A.set('lobby', null); tell('रूम साफ हो गए।'); });
