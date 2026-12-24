@@ -1,84 +1,126 @@
-// Plays the two tunes in music/ and makes the short sounds (bells, ticks) live.
-// snd.scene(page), snd.quiet(true/false), snd.play(name), snd.button()
+// Music and sounds. The game never waits for this file: if music cannot load, the game simply runs without it.
+// snd.scene(page), snd.mood(name), snd.play(name), snd.button()
 const snd = (() => {
-  const HZ = [261.63, 294.33, 327.03, 392.44, 436.05];            // Sa Re Ga Pa Dha
-  const hz = d => HZ[((d % 5) + 5) % 5] * 2 ** Math.floor(d / 5);
-  // Two original tunes, saved as music/calm.mp3 and music/play.mp3. They load after the game has opened.
-  // Each file holds one loop with 1 extra second on both ends, so it repeats without a gap.
-  const TUNES = { calm: 64 * 60 / 76, play: 64 * 60 / 108 };          // length of one loop in seconds
-  const SCENE = { home: 'calm', learn: 'calm', results: 'calm', wait: 'calm', lobby: 'calm', final: 'calm', game: 'play' };
-  let ac, out, music, fx, cur = null, low = false, now = null, due = 0;
-  const ready = {};
+  // length of one loop in seconds. A loop file has 1 extra second on both ends, so it repeats without a gap.
+  const LOOP = { home: 64 * 60 / 66, lobby: 48, lobby_t: 12, round: 40, round_t: 10, shaant: 48 * 60 / 58 };
+  // which pieces sound together, and how loud. _t = the tabla that joins for the thrill
+  const MOOD = {
+    none: {}, home: { home: 1 }, read: { shaant: 1, round: 0, round_t: 0 }, learn: { shaant: 1 },
+    lobby: { lobby: 1, lobby_t: 0 }, lobbyEnd: { lobby: 1, lobby_t: .9 }, count: { round: 0, round_t: 0 },
+    round: { round: 1, round_t: 0 }, rise: { round: 1, round_t: .5 }, thrill: { round: 1, round_t: 1 },
+  };
+  const PAGE = { home: 'home', learn: 'learn', results: 'learn', final: 'none', admin: 'none' };   // lobby and game choose their own mood
+  const NEXT = { home: ['lobby', 'lobby_t'], lobby: ['round', 'round_t', 'shaant'], round: ['shaant', 'win', 'end'] };   // fetched quietly ahead of time
+  const net = navigator.connection || {}, light = net.saveData || /2g/.test(net.effectiveType || '');                    // very slow internet: bells only
+  let ac, out, music, fx, mood = 'none', want = {}, voices = {}, start = {}, shot = null, reads = 0, after = 0;
+  const files = {}, bufs = {};
   let isOn = true; try { isOn = localStorage.getItem('jd-sound') !== '0'; } catch (e) {}
 
   function build(c) {
     ac = c;
-    const lim = ac.createDynamicsCompressor(); lim.threshold.value = -10; lim.ratio.value = 8; lim.connect(ac.destination);
-    out = ac.createGain(); out.gain.value = .9; out.connect(lim);
-    music = ac.createGain(); music.gain.value = LOUD; music.connect(out);
-    fx = ac.createGain(); fx.gain.value = .9; fx.connect(out);
+    const lim = ac.createDynamicsCompressor(); lim.threshold.value = -8; lim.ratio.value = 8; lim.connect(ac.destination);
+    out = ac.createGain(); out.gain.value = 1; out.connect(lim);
+    music = ac.createGain(); music.gain.value = .95; music.connect(out);
+    fx = ac.createGain(); fx.gain.value = .8; fx.connect(out);
   }
-  const LOUD = .62, SOFT = .2;
-  function tone(f, t, len, vol, to, type = 'sine', slide, c = ac) {
-    const o = c.createOscillator(), g = c.createGain();
-    o.type = type; o.frequency.setValueAtTime(f, t); if (slide) o.frequency.exponentialRampToValueAtTime(slide, t + len * .6);
-    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + len);
-    o.connect(g); g.connect(to); o.start(t); o.stop(t + len + .02);
-  }
-  const bell = (f, t, len, vol, to) => { tone(f, t, len, vol, to); tone(f * 2, t, len * .6, vol * .4, to); tone(f * 3.01, t, len * .3, vol * .16, to); };
 
-  const get = {}, make = tune => ready[tune] ||= (get[tune] ||= fetch(`music/${tune}.mp3?v=1`).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); }))
-    .then(d => new Promise((ok, no) => ac.decodeAudioData(d, ok, no))).catch(e => { delete get[tune]; delete ready[tune]; throw e; });
-  async function change() {
-    if (!ac || !isOn) return;
-    const want = cur;
-    if (now?.tune === want) return;
-    if (now) { const o = now; now = null; o.g.gain.setTargetAtTime(0, ac.currentTime, .25); o.s.stop(ac.currentTime + 1.5); }
-    if (!want) return;
-    let b; try { b = await make(want); } catch (e) { return; }
-    if (cur !== want || now) return;
-    const s = ac.createBufferSource(), g = ac.createGain(), t = Math.max(ac.currentTime + .05, due);
-    s.buffer = b; s.loop = true; s.loopStart = 1.2; s.loopEnd = 1.2 + TUNES[want]; g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(1, t + .5);
-    s.connect(g); g.connect(music); s.start(t, 1.2); now = { tune: want, s, g };
-    if (want === 'calm') make('play').catch(() => {});
+  /* ---- files: one download at a time, lowest priority, so cards always come first ---- */
+  let line = Promise.resolve();
+  function file(n) {
+    if (light) return Promise.reject('slow');
+    return files[n] ||= (line = line.catch(() => {}).then(() => fetch(`music/${n}.mp3?v=2`, { priority: 'low' })).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); }))
+      .catch(e => { setTimeout(() => { delete files[n]; }, 20000); throw e; });
   }
+  const load = n => bufs[n] ||= file(n).then(d => new Promise((ok, no) => ac.decodeAudioData(d.slice(0), ok, no))).catch(e => { delete bufs[n]; throw e; });
+  function ahead() {
+    const k = ['home', 'lobby', 'round'].find(x => x in want);
+    (NEXT[k] || []).forEach(n => file(n).catch(() => {}));
+    if (k === 'lobby') ['round', 'round_t'].forEach(n => load(n).catch(() => {}));         // ready before the countdown ends
+    const keep = [...Object.keys(want), ...(NEXT[k] || [])];
+    if (k) for (const n in bufs) if (!keep.includes(n)) delete bufs[n];                    // give memory back to the phone
+  }
+
+  /* ---- music ---- */
+  const family = n => n.replace('_t', '');
+  function apply() {
+    if (!ac || !isOn) return;
+    const now = ac.currentTime;
+    for (const n in voices) if (!(n in want)) { const v = voices[n]; delete voices[n]; v.g.gain.setTargetAtTime(0, now, .22); v.s.stop(now + 1.4); }
+    for (const n in want) {
+      if (voices[n]) { voices[n].g.gain.setTargetAtTime(want[n], now, want[n] ? .3 : .22); continue; }
+      load(n).then(b => {
+        if (!(n in want) || voices[n] || !isOn) return;
+        const f = family(n), L = LOOP[n], t = Math.max(ac.currentTime + .04, after), s = ac.createBufferSource(), g = ac.createGain();
+        if (!voices[f] && !voices[f + '_t']) start[f] = t - (n === 'shaant' && mood === 'read' ? (reads++ % 6) * L / 6 : 0);   // each reading time continues with the next phrase
+        s.buffer = b; s.loop = true; s.loopStart = 1.2; s.loopEnd = 1.2 + L;
+        g.gain.setValueAtTime(0, t); g.gain.setTargetAtTime(want[n], t, .25);
+        s.connect(g); g.connect(music); s.start(t, 1.2 + (t - start[f]) % L); voices[n] = { s, g };
+      }).catch(() => {});
+    }
+    ahead();
+  }
+  function set(m) {
+    if (m === mood) return;
+    mood = m; want = MOOD[m] || {};
+    if (m !== 'home') after = 0;
+    if (shot && m !== 'none') { shot.g.gain.setTargetAtTime(0, ac.currentTime, .2); shot.s.stop(ac.currentTime + 1); shot = null; }
+    apply();
+  }
+  // the tune of the result screen; the home tune follows it
+  function once(n) {
+    if (!ac || !isOn) return;
+    const from = mood;
+    load(n).then(b => {
+      if (mood !== from || !live()) return;
+      const s = ac.createBufferSource(), g = ac.createGain(); s.buffer = b; s.connect(g); g.connect(music); s.start();
+      shot = { s, g }; s.onended = () => { if (shot?.s === s) { shot = null; if (mood === from) set('home'); } };
+    }).catch(() => FX.right(ac.currentTime + .02));
+  }
+
+  /* ---- short sounds, made live ---- */
+  const HZ = [261.63, 294.33, 327.04, 392.44, 436.05], hz = d => HZ[((d % 5) + 5) % 5] * 2 ** Math.floor(d / 5);
+  function tone(f, t, len, vol, type = 'sine') {
+    const o = ac.createOscillator(), g = ac.createGain(); o.type = type; o.frequency.value = f;
+    g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(vol, t + .006); g.gain.exponentialRampToValueAtTime(.0001, t + len);
+    o.connect(g); g.connect(fx); o.start(t); o.stop(t + len + .02);
+  }
+  const chime = (d, t, vol) => { const f = hz(d); tone(f, t, 1.5, vol); tone(f * 2, t, .9, vol * .33); tone(f * 3, t, .5, vol * .11); };
   const FX = {
-    join: t => { bell(hz(7), t, .35, .4, fx); bell(hz(10), t + .12, .5, .4, fx); },
-    tick: t => tone(880, t, .09, .32, fx, 'triangle'),
-    count: t => bell(hz(5), t, .3, .5, fx),
-    go: t => { bell(hz(10), t, .5, .5, fx); bell(hz(8), t, .5, .3, fx); },
-    right: t => [5, 7, 8, 10].forEach((d, k) => bell(hz(d), t + k * .075, .5, .45, fx)),
-    wrong: t => { tone(220, t, .18, .5, fx, 'triangle', 170); tone(165, t + .15, .3, .5, fx, 'triangle', 110); },
-    open: t => { bell(hz(8), t, .7, .3, fx); bell(hz(5), t + .14, .9, .3, fx); },
-    win: t => { [5, 7, 8, 10, 8, 10, 12].forEach((d, k) => bell(hz(d), t + k * .16, .8, .42, fx)); [5, 7, 8, 10].forEach(d => bell(hz(d), t + 1.2, 1.8, .22, fx)); },
-    end: t => [8, 7, 6, 5].forEach((d, k) => bell(hz(d), t + k * .22, .9, .38, fx)),
+    join: t => { chime(7, t, .22); chime(10, t + .13, .22); },
+    tick: t => { tone(1046.5, t, .11, .2); tone(2093, t, .07, .07); },
+    count: (t, c) => chime({ 4: 5, 3: 5, 2: 7, 1: 10 }[c] ?? 5, t, .32),
+    go: t => chime(10, t, .16),
+    right: t => [5, 7, 8, 10].forEach((d, k) => chime(d, t + k * .09, .26)),
+    wrong: t => { tone(hz(1), t, .3, .24, 'triangle'); tone(hz(-1), t + .16, .45, .26, 'triangle'); },
+    open: t => { chime(8, t, .15); chime(5, t + .15, .15); },
   };
+
+  /* ---- on, off, asleep ---- */
   const live = () => ac && ac.state === 'running' && isOn && !document.hidden;
-  const level = () => { if (ac) music.gain.setTargetAtTime(low ? SOFT : LOUD, ac.currentTime, .3); };
-  function sync() { if (!ac) return; (isOn && !document.hidden ? ac.resume() : ac.suspend()).catch(() => {}); }
+  function sync() { if (ac) try { (isOn && !document.hidden ? ac.resume() : ac.suspend())?.catch?.(() => {}); } catch (e) {} }
   // phones allow sound only after the first touch
   function wake() {
     if (!isOn) return;
-    if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; build(new C()); level(); }
-    if (ac.state !== 'running') sync();
-    change();
+    try {
+      if (!ac) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return; build(new C()); sync(); setTimeout(apply, 0); }
+      else if (ac.state !== 'running') sync();
+    } catch (e) { console.warn(e); }
   }
-  if (typeof document !== 'undefined') {
-    ['pointerdown', 'pointerup', 'click', 'keydown'].forEach(e => document.addEventListener(e, wake, true));
-    document.addEventListener('visibilitychange', sync);
-  }
+  ['pointerdown', 'pointerup', 'click', 'keydown'].forEach(e => document.addEventListener(e, wake, true));
+  document.addEventListener('visibilitychange', sync);
   const paint = b => { b.textContent = isOn ? '🔊' : '🔇'; b.setAttribute('aria-label', isOn ? 'आवाज़ बंद करें' : 'आवाज़ चालू करें'); };
+  const safe = f => (...a) => { try { return f(...a); } catch (e) { console.warn(e); } };                    // a sound problem must never stop the game
   return {
     log: [],
-    scene(p) { const c = SCENE[p] || null; low = false; level(); if (c === cur) return; cur = c; due = ac ? ac.currentTime + (p === 'final' ? 3.2 : 0) : 0; change(); },
-    quiet(v) { if (v !== low) { low = v; level(); } },
-    play(n) { this.log.push(n); if (this.log.length > 50) this.log.shift(); if (live()) try { FX[n](ac.currentTime + .01); } catch (e) {} },
+    scene: safe(p => { if (PAGE[p]) set(PAGE[p]); }),
+    mood: safe(set),
+    quiet() {},                                            // an older saved copy of the game still calls this
+    play: safe(function (n, x) { snd.log.push(n); if (snd.log.length > 60) snd.log.shift(); if (n === 'win' || n === 'end') once(n); else if (live()) FX[n](ac.currentTime + .01, x); }),
     button() {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'snd'; paint(b);
-      b.onclick = () => { isOn = !isOn; try { localStorage.setItem('jd-sound', isOn ? '1' : '0'); } catch (e) {} wake(); sync(); paint(b); };
+      b.onclick = safe(() => { isOn = !isOn; try { localStorage.setItem('jd-sound', isOn ? '1' : '0'); } catch (e) {} wake(); sync(); apply(); paint(b); });
       return b;
     },
-    state: () => ({ on: isOn, ctx: ac?.state, tune: cur, low, playing: now?.tune || null }),
-    make, sfx(c, name) { build(c); FX[name](.05); },
+    state: () => ({ mood, ctx: ac?.state, playing: Object.fromEntries(Object.entries(voices).map(([n, v]) => [n, +v.g.gain.value.toFixed(2)])), shot: !!shot, decoded: Object.keys(bufs).join() }),
   };
 })();

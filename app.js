@@ -12,7 +12,7 @@ const BOT = 'bot';
 
 /* ---------- helpers ---------- */
 // the game must open even if sound.js did not load
-const sfx = typeof snd === 'undefined' ? { scene() {}, quiet() {}, play() {} } : snd;
+const sfx = typeof snd === 'undefined' || !snd.mood ? { scene() {}, mood() {}, play() {} } : snd;
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app'), dlg = $('#dlg');
@@ -264,7 +264,9 @@ function frame() {
   drawGame(R, playing ? n : n - 1, playing, now);
   if (!playing) return;
   const sec = Math.ceil((at + m.limit * 1000 - now) / 1000);
-  if (m.mode !== 'classic' && sec <= 5 && sec > 0 && g.sent !== n && !R.answers?.['r' + n]?.[S.uid] && g.tk !== n + '/' + sec) { g.tk = n + '/' + sec; sfx.play('tick'); }
+  const open = g.sent !== n && !R.answers?.['r' + n]?.[S.uid];
+  sfx.mood(m.mode === 'classic' ? (now - at > 10000 ? 'rise' : 'round') : open && sec <= 5 ? 'thrill' : 'round');
+  if (m.mode !== 'classic' && sec <= 5 && sec > 0 && open && g.tk !== n + '/' + sec) { g.tk = n + '/' + sec; sfx.play('tick'); }
   const ans = R.answers?.['r' + n] || {}, up = now > at + m.limit * 1000;
   if (up && !ans[S.uid] && g.sent !== n) send(n, -1);
   const first = m.mode === 'classic' && firstIn(R, n);
@@ -288,6 +290,7 @@ function drawWait(R, live, now) {
     $('#ex').onclick = () => { leave(true); home(); };
   }
   $('#lf').textContent = left;
+  sfx.mood(left <= 10 ? 'lobbyEnd' : 'lobby');
   if (left <= 5 && left > 0 && room.tk !== left) { room.tk = left; sfx.play('tick'); }
   const key = live.map(p => p[0]).join();
   if (room.pk === key && $('#pl').children.length) return;
@@ -320,7 +323,8 @@ function drawGame(R, n, playing, now) {
   const ans = R.answers?.['r' + r] || {}, mine = ans[S.uid] || (g.sent === r ? {} : null);
   const sig = [r, playing, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
   const part = ready ? 'c' + Math.max(1, Math.ceil((R.s.at - now) / 1000)) : (playing ? 'p' : 'x') + r;
-  if (part !== g.part) { g.part = part; sfx.quiet(part[0] === 'x'); sfx.play(ready ? 'count' : playing ? 'go' : 'open'); }   // music goes soft while the meaning is read
+  if (part !== g.part) { g.part = part; sfx.play(ready ? 'count' : playing ? 'go' : 'open', +part.slice(1)); }
+  if (!playing) sfx.mood(ready ? 'count' : 'read');   // calm music while the meaning is read
   if (sig === g.drawn) return;
   const newRound = g.cards !== r + (ready ? 'c' : '');
   g.drawn = sig;
