@@ -135,7 +135,7 @@ const goalKey = x => !x.g ? 0 : x.m >= x.g ? x.n : 1e6;
 const byRank = (a, b) => goalKey(a) - goalKey(b) || b.m - a.m || a.w - b.w || a.ms - b.ms;
 
 /* ---------- events ---------- */
-const evList = () => vals(events).map(([id, e]) => ({ id, ...e })).sort((a, b) => b.start - a.start);
+const evList = () => vals(events).filter(([, e]) => !e.of).map(([id, e]) => ({ id, ...e })).sort((a, b) => b.start - a.start);
 const phase = e => { const t = S.now(); return t < e.start ? 'soon' : t < e.end ? 'live' : 'over'; };
 function currentEvent() {
   const l = evList().filter(e => !e.closed);
@@ -153,10 +153,11 @@ async function home() {
   const e = currentEvent(), ph = e && phase(e);
   const reg = e && ph !== 'over' ? await S.get(`regu/${e.id}/${S.uid}`) : null;
   const done = ph === 'live' && isExam(e) ? await examDone(e, reg) : reg?.room && ph === 'live' ? await S.get(`results/${e.id}/${S.uid}`) : null;
+  const x = ph === 'live' && done && after(e), xreg = x ? await S.get(`regu/${x.id}/${S.uid}`) : null, xdone = x ? await examDone(x, xreg) : null;
   let main;
   if (ph === 'live') {
     main = `<div class="box stack"><h2>${esc(e.name)} अभी चालू है</h2><p class="mu">${when(e)}. ${what(e)}.</p>
-      ${isExam(e) ? examBox(e, reg, done) : done ? `<p class="big num" style="margin:0">आपके अंक: ${done.m}</p><p class="mu">आप खेल चुके हैं। रिज़ल्ट ${tm(e.end)} के बाद खुलेगा।</p>`
+      ${x ? (xdone ? '' : `<p style="margin:0;font-weight:700;color:var(--ok)">गेम पूरा हुआ ✓ अब परीक्षा दीजिए।</p>`) + examBox(x, xreg || {}, xdone) : isExam(e) ? examBox(e, reg, done) : done ? `<p class="big num" style="margin:0">आपके अंक: ${done.m}</p><p class="mu">आप खेल चुके हैं। रिज़ल्ट ${tm(e.end)} के बाद खुलेगा।</p>`
         : reg?.room ? `<button class="b" id="resume">गेम जारी रखें</button>`
         : reg ? `<button class="b" id="evplay">इवेंट खेलें</button><p class="mu">एक ही मौका मिलेगा। शुरू करने से पहले इंटरनेट जाँच लें।</p>`
         : `<button class="b" id="evreg">रजिस्टर करके खेलें</button>`}</div>
@@ -185,7 +186,7 @@ async function home() {
   bind('quick', () => need(() => match(null, pick, mode)));
   bind('mk', () => need(() => makeRoom(pick, mode)));
   bind('jn', () => need(joinCode));
-  bind('evreg', () => signup(e, home)); bind('evplay', () => match(e, kind(e))); bind('resume', () => enter(reg.room, e)); bind('exgo', () => examStart(e, reg));
+  bind('evreg', () => signup(e, home)); bind('evplay', () => match(e, kind(e))); bind('resume', () => enter(reg.room, e)); bind('exgo', () => x ? examStart(x, xreg) : examStart(e, reg));
 }
 const need = fn => me ? fn() : signup(null, fn);
 
@@ -489,28 +490,31 @@ async function final(R) {
   const seen = [...new Set(g.pairs.slice(0, last).map(([a, b]) => common(a, b)))];
   go('final', `<header class="hero"><div class="in"><h1>${pos === 1 ? 'आप जीत गए!' : `आप ${pos} नंबर पर रहे`}</h1><p>${my.m} अंक. ${last} राउंड में से ${my.r} सही.</p></div></header>
     <section class="sheet" style="margin-top:18px"><div class="in stack">${rankList(t, true)}<p class="mu">${note}</p>
-    <div class="row">${m.ev ? '' : '<button class="b" id="ag">फिर खेलें</button>'}<button class="b g" id="hm">होम</button></div>
+    <div class="row">${m.ev ? '' : '<button class="b" id="ag">फिर खेलें</button>'}<button class="b ${m.ev && after({ id: m.ev }) ? '' : 'g'}" id="hm">${m.ev && after({ id: m.ev }) ? 'अब परीक्षा दें' : 'होम'}</button></div>
     <h2 style="margin-top:10px">इस गेम के चित्र</h2><p class="mu">चित्र दबाकर अर्थ पढ़ें।</p>${gallery(seen)}</div></section>`);
   sfx.play(pos === 1 ? 'win' : 'end');
   if ($('#ag')) $('#ag').onclick = () => match(null, kind(m), m.mode);
   $('#hm').onclick = home; bindGal();
 }
-const rankList = (t, noMob) => t.length ? `<ol class="rank">${t.map((p, i) => `<li class="${p.id === S.uid ? 'me' : ''}"><span class="num">${i + 1}</span><span><b>${esc(p.name)}</b>${!noMob && p.d ? ` <span class="mu">(••${esc(p.d)})</span>` : ''}<small>${p.exam ? `${p.r} सही, ${p.w} गलत, समय ${clock(p.ms)}` : `${p.r} सही, ${p.w} गलत टैप${p.r ? `, औसत ${(p.ms / p.r / 1000).toFixed(1)} सेकंड` : ''}`}</small></span><span class="num">${p.show ?? p.m}</span></li>`).join('')}</ol>` : '<p class="mu">अभी कोई स्कोर नहीं है।</p>';
+const rankList = (t, noMob) => t.length ? `<ol class="rank">${t.map((p, i) => `<li class="${p.id === S.uid ? 'me' : ''}"><span class="num">${i + 1}</span><span><b>${esc(p.name)}</b>${!noMob && p.d ? ` <span class="mu">(••${esc(p.d)})</span>` : ''}<small>${'quiz' in p ? `गेम ${p.game ?? '–'}, परीक्षा ${p.quiz ?? '–'}` : p.exam ? `${p.r} सही, ${p.w} गलत, समय ${clock(p.ms)}` : `${p.r} सही, ${p.w} गलत टैप${p.r ? `, औसत ${(p.ms / p.r / 1000).toFixed(1)} सेकंड` : ''}`}</small></span><span class="num">${p.show ?? p.m}</span></li>`).join('')}</ol>` : '<p class="mu">अभी कोई स्कोर नहीं है।</p>';
 
 /* ---------- exam: every student alone, one clock for the whole paper, result after the event ---------- */
 // solo = Dobble with the same cards for all. quiz = the admin's own questions; right answers stay locked in the database until the event is over
 const EXAMS = { solo: ['Dobble परीक्षा', 'हर स्टूडेंट अकेला खेलेगा। सबको एक जैसे कार्ड मिलेंगे।'], quiz: ['प्रश्न परीक्षा', 'आपके अपने प्रश्न, हर प्रश्न के 2 से 5 विकल्प।'] };
 const isExam = e => !!e && e.mode in EXAMS;
+// the exam that follows a game in the same event. It is kept as a hidden second event (id + x), so it has its own clock, questions and answers
+const after = e => e && events[e.id + 'x'] ? { id: e.id + 'x', ...events[e.id + 'x'] } : null;
 const LATE = 60000, SHOW = 90000;                        // answers are accepted 1 minute late (slow internet); marks open after 1.5 minutes
 const LET = ['अ', 'ब', 'स', 'द', 'इ'];
 const asList = p => Object.values(p?.q || {}).map(q => ({ t: q.t, o: Object.values(q.o || {}) }));   // a list can come back as an object
 const num = x => +(+x || 0).toFixed(2);
 const clock = ms => { const s = Math.max(0, Math.ceil(ms / 1000)); return `${Math.floor(s / 60)}:${pad(s % 60)}`; };
 const hash = s => [...s].reduce((h, c) => (Math.imul(h, 31) + c.charCodeAt(0)) | 0, 7) >>> 0;
-const what = e => e.mode === 'quiz' ? `${EXAMS.quiz[0]}, ${e.rounds || 0} प्रश्न, ${e.mins} मिनट` : e.mode === 'solo' ? `${EXAMS.solo[0]}, ${e.rounds} राउंड, ${e.mins} मिनट` : `${modeName(e.mode)}, ${roundName(kind(e))}`;
+const what = e => what1(e) + (after(e) ? `. इसके बाद ${what1(after(e))}` : '');
+const what1 = e => e.mode === 'quiz' ? `${EXAMS.quiz[0]}, ${e.rounds || 0} प्रश्न, ${e.mins} मिनट` : e.mode === 'solo' ? `${EXAMS.solo[0]}, ${e.rounds} राउंड, ${e.mins} मिनट` : `${modeName(e.mode)}, ${roundName(kind(e))}`;
 const marksText = e => `सही पर +${num(e.c)}, ${+e.w ? `गलत पर −${num(e.w)}` : 'गलत पर अंक नहीं कटेंगे'}।`;
 const endFor = (e, at) => Math.min(at + e.mins * 60000, (events[e.id] || e).end);
-const readyAt = e => e.end + (e.mode === 'quiz' ? SHOW : 0);
+const readyAt = e => e.end + (e.mode === 'quiz' || after(e) ? SHOW : 0);
 function grade(a, key, e) {
   let r = 0, w = 0;
   [...key].forEach((k, i) => { const x = a?.[i]; if (x === k) r++; else if (x && x !== '-') w++; });
@@ -522,6 +526,12 @@ async function scores(db, e) {                           // {uid: result} for ev
   return Object.fromEntries(vals(l).map(([u, x]) => [u, { name: x.name, d: x.d, ms: x.t, a: x.a, fin: x.fin, exam: 1, ...grade(x.a, key || '', e) }]));
 }
 
+// both parts of an event together: {uid: {m: total, game, quiz}}
+async function bothScores(db, e) {
+  const [g, q] = await Promise.all([scores(db, e), scores(db, after(e))]), all = {};
+  for (const u of new Set([...Object.keys(g), ...Object.keys(q)])) { const x = g[u], y = q[u]; all[u] = { name: (x || y).name, d: (x || y).d, m: num((x?.m || 0) + (y?.m || 0)), r: (x?.r || 0) + (y?.r || 0), w: (x?.w || 0) + (y?.w || 0), ms: (x?.ms || 0) + (y?.ms || 0), game: x ? x.m : null, quiz: y ? y.m : null }; }
+  return { g, q, all };
+}
 function examBox(e, reg, done) {
   const head = `<p class="mu">${marksText(e)} रिज़ल्ट ${tm(e.end)} के बाद खुलेगा।</p>`;
   if (e.mode === 'quiz' && !e.rounds) return '<p class="err">प्रश्न अभी तैयार नहीं हैं। थोड़ी देर बाद आइए।</p>';
@@ -539,6 +549,11 @@ function examStart(e, reg) {
 async function examOpen(e) {
   waiting('परीक्षा खुल रही है…');
   try {
+    if (e.of && !await S.get(`regu/${e.id}/${S.uid}`)) {     // the registration of the game counts for the exam too
+      const { mob } = await S.get(`regu/${e.of}/${S.uid}`);
+      if (!await S.get(`regs/${e.id}/${mob}`)) await S.set(`regs/${e.id}/${mob}`, { name: me?.name || 'स्टूडेंट', uid: S.uid, at: S.now() });
+      await S.set(`regu/${e.id}/${S.uid}`, { mob });
+    }
     // the starting time is written once by the server, so a refresh never gives extra time
     await S.tx(`regu/${e.id}/${S.uid}`, c => c && !c.room ? { ...c, room: 'exam', at: S.stamp() } : c === null ? null : undefined);
     const reg = await S.get(`regu/${e.id}/${S.uid}`);
@@ -564,8 +579,8 @@ function examClock(e, at, done) {
   const t = setInterval(run, 250); unRooms = () => clearInterval(t); run();
 }
 function examSent(e, ok) {
-  go('sent', `<header class="hero"><div class="in"><h1>${ok ? 'परीक्षा जमा हो गई' : 'परीक्षा पूरी'}</h1><p>${esc(e.name)}</p></div></header><section class="sheet" style="margin-top:18px"><div class="in stack">
-    <p style="margin:0">${ok ? 'आपके जवाब सुरक्षित पहुँच गए हैं।' : 'आखिरी जवाब नहीं पहुँच पाए। जो जवाब पहले सेव हो चुके थे, वे गिने जाएँगे।'}</p><p class="big num" style="margin:0">रिज़ल्ट ${tm((events[e.id] || e).end)} के बाद</p><button class="b" id="hm">होम</button></div></section>`);
+  go('sent', `<header class="hero"><div class="in"><h1>${after(e) ? 'गेम पूरा हुआ' : ok ? 'परीक्षा जमा हो गई' : 'परीक्षा पूरी'}</h1><p>${esc(e.name)}</p></div></header><section class="sheet" style="margin-top:18px"><div class="in stack">
+    <p style="margin:0">${ok ? 'आपके जवाब सुरक्षित पहुँच गए हैं।' : 'आखिरी जवाब नहीं पहुँच पाए। जो जवाब पहले सेव हो चुके थे, वे गिने जाएँगे।'}</p><p class="big num" style="margin:0">रिज़ल्ट ${tm((events[e.id] || e).end)} के बाद</p><button class="b" id="hm">${after(e) ? 'अब परीक्षा दें' : 'होम'}</button></div></section>`);
   $('#hm').onclick = home; sfx.mood('home'); if (ok) sfx.play('right');
 }
 const sending = () => waiting('जमा हो रहा है… पेज बंद न करें।');
@@ -726,6 +741,7 @@ function learn() {
 }
 
 /* ---------- results ---------- */
+let part = 'all';
 async function results(tab, evId) {
   const l = evList(), cur = currentEvent();
   tab ||= cur ? 'ev' : 'lb';
@@ -739,10 +755,15 @@ async function results(tab, evId) {
     let body;
     if (phase(e) !== 'over') body = `<p class="big num">रिज़ल्ट ${dt(e.end)}, ${tm(e.end)} के बाद</p>`;
     else if (S.now() < readyAt(e)) { body = '<p class="big num">रिज़ल्ट तैयार हो रहा है…</p><p class="mu">यह पेज 1-2 मिनट में अपने आप खुलेगा।</p>'; const t = setTimeout(() => page === 'results' && results('ev', e.id), readyAt(e) - S.now() + 1500); unRooms = () => clearTimeout(t); }
+    else if (after(e)) try {
+      const s = await bothScores(S, e), l = part === 'g' ? s.g : part === 'q' ? s.q : s.all;
+      body = `<div class="seg">${[['all', 'कुल'], ['g', 'गेम'], ['q', 'परीक्षा']].map(([k, t]) => `<button data-p="${k}" aria-pressed="${k === part}">${t}</button>`).join('')}</div>` + rankList(vals(l).map(([id, p]) => ({ id, ...p })).sort(byRank)) + (part === 'q' ? await paper(after(e)) : '');
+    } catch (x) { body = '<p class="err">रिज़ल्ट नहीं खुला। इंटरनेट जाँचें।</p>'; }
     else try { body = rankList(vals(await scores(S, e)).map(([id, p]) => ({ id, ...p })).sort(byRank)) + (e.mode === 'quiz' ? await paper(e) : ''); } catch (x) { body = '<p class="err">रिज़ल्ट नहीं खुला। इंटरनेट जाँचें।</p>'; }
     if (!rb.isConnected) return;
     rb.innerHTML = `${l.length > 1 ? `<select id="es" aria-label="इवेंट चुनें">${l.map(x => `<option value="${x.id}" ${x.id === e.id ? 'selected' : ''}>${esc(x.name)}, ${dt(x.start)}</option>`).join('')}</select>` : ''}<div><h2>${esc(e.name)}</h2><p class="mu">${when(e)}. ${what(e)}.</p></div>${body}`;
     if ($('#es')) $('#es').onchange = ev => results('ev', ev.target.value);
+    on('[data-p]', b => { part = b.dataset.p; results('ev', e.id); }, rb);
   } else {
     const draw = async n => {
       let b; try { b = rankList(vals(await S.top('board/' + (mode === 'classic' ? 'c' : '') + slot(n), 100)).filter(([, p]) => onBoard(p, n)).map(([id, p]) => ({ id, ...p, ...(p.g ? { show: p.n + ' राउंड' } : {}) })).sort(byRank)); } catch (x) { b = '<p class="err">लीडरबोर्ड नहीं खुला। इंटरनेट जाँचें।</p>'; }
@@ -773,18 +794,23 @@ async function panel(tab, arg) {
 }
 async function adEvents(el) {
   const l = evList(), label = { soon: 'आने वाला', live: 'अभी चालू', over: 'पूरा हुआ' };
-  el.innerHTML = `<button class="b" id="ne">नया इवेंट सेट करें</button><p class="mu">इवेंट के समय सिर्फ इवेंट खेला जाएगा। कोई इवेंट न हो तो ओपन गेम चलेगा।</p>${A.demo ? '<button class="b g" id="wipe">सारा टेस्ट डेटा साफ करें</button>' : ''}` + (l.length ? l.map(e => `<div class="box stack"><div><h3>${esc(e.name)}</h3><p class="mu">${when(e)}<br>${what(e)}${e.mode === 'classic' || isExam(e) ? '' : `, ${e.limit} सेकंड`}.${isExam(e) ? ' ' + marksText(e) : ''} ${e.closed ? 'रिज़ल्ट होम से हटाया गया' : label[phase(e)]}</p>${e.mode === 'quiz' && !e.rounds ? '<p class="err">इसमें अभी कोई प्रश्न नहीं है।</p>' : ''}</div>
-    <div class="row">${e.mode === 'quiz' ? `<button class="b s" data-xq="${e.id}">प्रश्न (${e.rounds || 0})</button>` : ''}<button class="b g s" data-e="${e.id}">बदलें</button><button class="b g s" data-s="${e.id}">स्टूडेंट</button>${phase(e) !== 'over' ? `<button class="b g s" data-c="${e.id}">मैसेज कॉपी</button>` : `<button class="b g s" data-h="${e.id}">${e.closed ? 'रिज़ल्ट फिर दिखाएँ' : 'लीडरबोर्ड पर लौटें'}</button>`}${phase(e) === 'live' ? `<button class="b g s" data-end="${e.id}">अभी समाप्त करें</button>` : ''}<button class="b g s" data-d="${e.id}">हटाएँ</button></div></div>`).join('') : '');
+  el.innerHTML = `<button class="b" id="ne">नया इवेंट सेट करें</button><p class="mu">इवेंट के समय सिर्फ इवेंट खेला जाएगा। कोई इवेंट न हो तो ओपन गेम चलेगा।</p>${A.demo ? '<button class="b g" id="wipe">सारा टेस्ट डेटा साफ करें</button>' : ''}` + (l.length ? l.map(e => `<div class="box stack"><div><h3>${esc(e.name)}</h3><p class="mu">${when(e)}<br>${what(e)}${e.mode === 'classic' || isExam(e) ? '' : `, ${e.limit} सेकंड`}.${isExam(e) || after(e) ? ' ' + marksText(after(e) || e) : ''} ${e.closed ? 'रिज़ल्ट होम से हटाया गया' : label[phase(e)]}</p>${(e.mode === 'quiz' && !e.rounds) || (after(e) && !after(e).rounds) ? '<p class="err">इसमें अभी कोई प्रश्न नहीं है।</p>' : ''}</div>
+    <div class="row">${e.mode === 'quiz' || after(e) ? `<button class="b s" data-xq="${(after(e) || e).id}">प्रश्न (${(after(e) || e).rounds || 0})</button>` : ''}<button class="b g s" data-e="${e.id}">बदलें</button><button class="b g s" data-s="${e.id}">स्टूडेंट</button>${phase(e) !== 'over' ? `<button class="b g s" data-c="${e.id}">मैसेज कॉपी</button>` : `<button class="b g s" data-h="${e.id}">${e.closed ? 'रिज़ल्ट फिर दिखाएँ' : 'लीडरबोर्ड पर लौटें'}</button>`}${phase(e) === 'live' ? `<button class="b g s" data-end="${e.id}">अभी समाप्त करें</button>` : ''}<button class="b g s" data-d="${e.id}">हटाएँ</button></div></div>`).join('') : '');
   $('#ne').onclick = () => evForm();
   if ($('#wipe')) $('#wipe').onclick = () => ask('इस फोन का सारा टेस्ट डेटा हटाएँ?', 'हटाएँ', async () => { for (const p of ['events', 'regs', 'regu', 'results', 'exam', 'examkey', 'exans', 'rooms', 'lobby', 'board', 'players']) await S.set(p, null); setTimeout(() => panel('ev'), 100); });
-  const refresh = () => setTimeout(() => page === 'admin' && panel('ev'), 250), up = async (id, p) => { const { id: _, ...e } = l.find(x => x.id === id); await A.set('events/' + id, { ...e, ...p }); refresh(); };
-  on('[data-xq]', b => exEditor(l.find(x => x.id === b.dataset.xq)), el); on('[data-e]', b => evForm(l.find(x => x.id === b.dataset.e)), el); on('[data-s]', b => panel('st', b.dataset.s), el);
+  const refresh = () => setTimeout(() => page === 'admin' && panel('ev'), 250), up = async (id, p) => { const { id: _, ...e } = l.find(x => x.id === id); await A.set('events/' + id, { ...e, ...p }); if (after({ id }) && p.end) await A.set(`events/${id}x/end`, p.end); refresh(); };
+  on('[data-xq]', b => exEditor({ id: b.dataset.xq, ...events[b.dataset.xq] }), el); on('[data-e]', b => evForm(l.find(x => x.id === b.dataset.e)), el); on('[data-s]', b => panel('st', b.dataset.s), el);
   on('[data-c]', b => { const e = l.find(x => x.id === b.dataset.c); copy(b, `${e.name} (Jaina Dobble)\n${when(e)}\n${what(e)}\n${isExam(e) ? marksText(e) + '\n' : ''}नाम और मोबाइल से पहले रजिस्टर करें:\n${location.href.split('#')[0]}`); }, el);
   on('[data-h]', b => up(b.dataset.h, { closed: !events[b.dataset.h].closed }), el);
   on('[data-end]', b => ask('इवेंट अभी समाप्त करें?', 'समाप्त करें', () => up(b.dataset.end, { end: A.now() })), el);
-  on('[data-d]', b => ask('इवेंट, रजिस्ट्रेशन और रिज़ल्ट हमेशा के लिए हटाएँ?', 'हटाएँ', async () => { for (const p of [...(events[b.dataset.d]?.mode === 'quiz' ? ['exans/', 'exam/', 'examkey/'] : []), 'results/', 'regs/', 'regu/', 'events/']) await A.set(p + b.dataset.d, null); refresh(); }), el);
+  on('[data-d]', b => ask('इवेंट, रजिस्ट्रेशन और रिज़ल्ट हमेशा के लिए हटाएँ?', 'हटाएँ', async () => { await wipeEvent(b.dataset.d + 'x'); await wipeEvent(b.dataset.d); refresh(); }), el);
+}
+async function wipeEvent(id) {
+  if (!events[id]) return;
+  for (const p of [...(events[id].mode === 'quiz' ? ['exans/', 'exam/', 'examkey/'] : []), 'results/', 'regs/', 'regu/', 'events/']) await A.set(p + id, null);
 }
 function evForm(e) {
+  const tw = after(e);
   const s = local(e?.start || S.now() + 86400000), f = local(e?.end || S.now() + 86400000 + 3600000), st = e ? s.t : '20:00', ft = e ? f.t : '21:00';
   let rounds = e && e.mode !== 'quiz' ? kind(e) : 28, md = e?.mode || 'speed';
   openDlg(`<form class="stack" id="ef"><h2>${e ? 'इवेंट बदलें' : 'नया इवेंट'}</h2><label>इवेंट का नाम<input id="en" maxlength="50" required value="${esc(e?.name)}"></label>
@@ -792,19 +818,35 @@ function evForm(e) {
     <div class="seg s4">${[...vals(MODES), ...vals(EXAMS)].map(([k, x]) => `<button type="button" data-m="${k}" aria-pressed="${k === md}">${x[0]}</button>`).join('')}</div><p class="mu" id="ei"></p>
     <div class="seg" id="er">${ROUNDS.map(([n, t]) => `<button type="button" data-er="${n}" aria-pressed="${n === rounds}">${t}</button>`).join('')}</div>
     <div class="two"><label class="fx">पूरी परीक्षा (मिनट)<input id="em" type="number" min="1" max="180" value="${e?.mins ?? 15}"></label><label class="fg">हर राउंड (सेकंड)<input id="el" type="number" min="8" max="60" value="${e?.limit ?? DEF.limit}"></label><label>सही पर अंक<input id="ec" type="number" min="0.25" max="100" step="0.25" value="${e?.c ?? DEF.c}"></label><label class="fg">स्पीड बोनस तक<input id="eb" type="number" min="0" max="100" value="${e?.s ?? DEF.s}"></label><label>गलत पर घटें<input id="ew" type="number" min="0" max="50" step="0.25" value="${e?.w ?? DEF.w}"></label></div>
+    <div class="box stack" id="tw"><label class="ck"><input type="checkbox" id="xo" ${tw ? 'checked' : ''}><span>गेम के बाद प्रश्न परीक्षा भी लें</span></label>
+      <div class="three" id="xf"><label>मिनट<input id="xm" type="number" min="1" max="180" value="${tw?.mins ?? 15}"></label><label>सही पर<input id="xr" type="number" min="0.25" max="100" step="0.25" value="${tw?.c ?? 10}"></label><label>गलत पर −<input id="xw" type="number" min="0" max="50" step="0.25" value="${tw?.w ?? 0}"></label></div><p class="mu" id="xi"></p></div>
+    <p class="mu" id="ti" style="font-weight:700"></p>
     <p class="err" id="ee"></p><div class="row"><button type="button" class="b g" data-x>बंद करें</button><button class="b">सेव करें</button></div></form>`);
+  // how long the event must be open: a full game for one student and then the exam
+  const need = () => {
+    const x = md in EXAMS, per = (+$('#el').value || 20) + (GLOW + HOLD) / 1000, game = md === 'quiz' ? 0 : x ? +$('#em').value : 2 + (rounds === 500 ? 60 : rounds) * per / 60;
+    return Math.ceil(game + (md === 'quiz' ? +$('#em').value : $('#xo').checked ? +$('#xm').value + 2 : 0));
+  };
+  const span = () => { const [p, q] = ['#e1', '#e2'].map(i => $(i).value.split(':').map(Number)); return q[0] * 60 + q[1] - p[0] * 60 - p[1]; };
+  const tips = () => {
+    $('#tw').hidden = md === 'quiz'; $('#xf').hidden = !$('#xo').checked;
+    $('#xi').textContent = $('#xo').checked ? 'हर स्टूडेंट गेम पूरा होते ही परीक्षा देगा। सेव करने के बाद प्रश्न डालें।' : tw ? 'सेव करने पर इस परीक्षा के प्रश्न भी हट जाएँगे।' : '';
+    const t = need(), have = span(); $('#ti').textContent = have > 0 && have < t ? `इवेंट का समय ${have} मिनट है। इस गेम के लिए कम से कम ${t} मिनट रखें।` : ''; $('#ti').style.color = '#b00020';
+  };
   const show = () => {
     const x = md in EXAMS; $$('.fx', dlg).forEach(q => q.hidden = !x); $$('.fg', dlg).forEach(q => q.hidden = x); $('#er').hidden = md === 'quiz'; $('[data-er="500"]').hidden = x;
     if (x && rounds === 500) rounds = 28; $$('[data-er]').forEach(q => q.setAttribute('aria-pressed', +q.dataset.er === rounds));
-    $('#ei').textContent = x ? EXAMS[md][1] + ' गलत पर अंक न काटने हों तो 0 रखें।' + (md === 'quiz' ? ' सेव करने के बाद प्रश्न डालें।' : '') : 'इवेंट के लिए Speed Challenge बेहतर है: Classic में अंक साथ वाले खिलाड़ियों पर निर्भर होते हैं।';
+    $('#ei').textContent = x ? EXAMS[md][1] + ' गलत पर अंक न काटने हों तो 0 रखें।' + (md === 'quiz' ? ' सेव करने के बाद प्रश्न डालें।' : '') : 'इवेंट के लिए Speed Challenge बेहतर है: Classic में अंक साथ वाले खिलाड़ियों पर निर्भर होते हैं।'; tips();
   };
   on('[data-m]', b => {
     const was = md; md = b.dataset.m; $$('[data-m]', dlg).forEach(x => x.setAttribute('aria-pressed', x === b));
     if (!e && was !== md) { const d = md === 'quiz' ? [1, 0] : md === 'solo' ? [10, 0] : [DEF.c, DEF.w]; $('#ec').value = d[0]; $('#ew').value = d[1]; }
-    show();
+    show(); $('#ef').oninput = tips;
+
   }, dlg);
-  show();
-  on('[data-er]', b => { rounds = +b.dataset.er; $$('[data-er]').forEach(x => x.setAttribute('aria-pressed', x === b)); }, dlg);
+  show(); $('#ef').oninput = tips;
+
+  on('[data-er]', b => { rounds = +b.dataset.er; $$('[data-er]').forEach(x => x.setAttribute('aria-pressed', x === b)); tips(); }, dlg);
   $('#ef').onsubmit = async ev => {
     ev.preventDefault();
     const start = new Date($('#ed').value + 'T' + $('#e1').value).getTime(); let end = new Date($('#ed').value + 'T' + $('#e2').value).getTime();
@@ -812,10 +854,16 @@ function evForm(e) {
     const id = e?.id || 'e' + Date.now().toString(36), clash = evList().find(x => x.id !== id && !x.closed && start < x.end && end > x.start);
     if (clash) return $('#ee').textContent = `इस समय "${clash.name}" पहले से सेट है।`;
     if (e && phase(e) === 'live' && ((md !== 'quiz' && rounds !== kind(e)) || md !== (e.mode || 'speed') || (isExam(e) ? +$('#em').value !== e.mins : +$('#el').value !== e.limit))) return $('#ee').textContent = 'चालू इवेंट में गेम का तरीका, राउंड या सेकंड नहीं बदल सकते।';
-    let n = 0;
+    const two = md !== 'quiz' && $('#xo').checked, xid = id + 'x';
+    if (e && phase(e) === 'live' && (two !== !!tw || (tw && +$('#xm').value !== tw.mins))) return $('#ee').textContent = 'चालू इवेंट में परीक्षा नहीं जोड़ या बदल सकते।';
+    let n = 0, xn = 0;
+    if (two) try { xn = (await A.get('examkey/' + xid) || '').length; } catch (x) { return $('#ee').textContent = OLD_RULES; }
     if (md === 'quiz') try { n = (await A.get('examkey/' + id) || '').length; } catch (x) { return $('#ee').textContent = OLD_RULES; }
     const how = md in EXAMS ? { rounds: md === 'quiz' ? n : rounds, mins: Math.min(180, Math.max(1, +$('#em').value || 15)), limit: 0, s: 0 } : { ...size(rounds, md), limit: +$('#el').value, s: +$('#eb').value };
-    try { const ev = { name: $('#en').value.trim(), start, end, ...how, mode: md, c: +$('#ec').value, w: +$('#ew').value, closed: false }; await A.set('events/' + id, ev); dlg.close(); setTimeout(() => md === 'quiz' && !n ? exEditor({ id, ...ev }) : panel('ev'), 250); } catch (x) { $('#ee').textContent = 'सेव नहीं हुआ।'; }
+    try { const ev = { name: $('#en').value.trim(), start, end, ...how, mode: md, c: +$('#ec').value, w: +$('#ew').value, closed: false }; await A.set('events/' + id, ev);
+      const tv = { name: ev.name, start, end, of: id, mode: 'quiz', rounds: xn, mins: Math.min(180, Math.max(1, +$('#xm').value || 15)), limit: 0, s: 0, c: +$('#xr').value, w: +$('#xw').value, closed: false };
+      if (two) await A.set('events/' + xid, tv); else await wipeEvent(xid);
+      dlg.close(); setTimeout(() => two && !xn ? exEditor({ id: xid, ...tv }) : md === 'quiz' && !n ? exEditor({ id, ...ev }) : panel('ev'), 250); } catch (x) { $('#ee').textContent = 'सेव नहीं हुआ।'; }
   };
 }
 const copy = (b, t) => navigator.clipboard.writeText(t).then(() => { const o = b.textContent; b.textContent = 'कॉपी हो गया'; setTimeout(() => b.textContent = o, 1500); }).catch(() => openDlg(`<div class="stack"><textarea rows="8" style="width:100%" readonly>${esc(t)}</textarea><button class="b" data-x>बंद करें</button></div>`));
@@ -832,13 +880,13 @@ const table = (el, head, rows, file, extra) => {
 async function adStudents(el, evId) {
   const l = evList(), e = l.find(x => x.id === evId) || currentEvent() || l[0];
   if (!e) { el.innerHTML = '<p class="mu">पहले इवेंट सेट करें। रजिस्टर करने वाले स्टूडेंट यहाँ अपने आप आएँगे।</p>'; return; }
-  const [regs, res] = await Promise.all([A.get('regs/' + e.id), scores(A, e)]);
+  const tw = after(e), [regs, res] = await Promise.all([A.get('regs/' + e.id), tw ? bothScores(A, e).then(s => s.all) : scores(A, e)]);
   const people = vals(regs).map(([mob, r]) => ({ mob, ...r, x: res?.[r.uid] })).sort((a, b) => a.x && b.x ? byRank(a.x, b.x) : a.x ? -1 : b.x ? 1 : a.at - b.at);
   const played = people.filter(p => p.x).length;
   el.innerHTML = `<select id="es" aria-label="इवेंट चुनें">${l.map(x => `<option value="${x.id}" ${x.id === e.id ? 'selected' : ''}>${esc(x.name)}, ${dt(x.start)}</option>`).join('')}</select><p style="margin:0"><b class="big num">${people.length}</b> रजिस्टर, <b class="big num">${played}</b> ${isExam(e) ? 'परीक्षा दे चुके या दे रहे हैं' : 'खेल चुके'}</p>`;
   $('#es').onchange = ev => panel('st', ev.target.value);
-  table(el, ['#', 'नाम', 'मोबाइल', 'अंक', 'सही', ...(isExam(e) ? ['गलत', 'समय'] : [])], people.map((p, i) => [p.x ? i + 1 : '–', p.name, p.mob, p.x ? p.x.m : '–', p.x ? p.x.r : '–', ...(isExam(e) ? [p.x ? p.x.w : '–', p.x ? clock(p.x.ms) : '–'] : []), p.mob]), 'students-' + local(e.start).d,
-    mob => ask(`${esc(regs[mob].name)} का रजिस्ट्रेशन और रिज़ल्ट हटाएँ? वह फिर से रजिस्टर कर सकेगा।`, 'रीसेट करें', async () => { const u = regs[mob].uid; if (e.mode === 'quiz') await A.set(`exans/${e.id}/${u}`, null); await A.set(`results/${e.id}/${u}`, null); await A.set(`regu/${e.id}/${u}`, null); await A.set(`regs/${e.id}/${mob}`, null); panel('st', e.id); }));
+  table(el, ['#', 'नाम', 'मोबाइल', 'अंक', 'सही', ...(tw ? [] : isExam(e) ? ['गलत', 'समय'] : [])].flatMap(h => !tw ? h : h === 'अंक' ? ['कुल', 'गेम', 'परीक्षा'] : h === 'सही' ? [] : h), people.map((p, i) => [p.x ? i + 1 : '–', p.name, p.mob, p.x ? p.x.m : '–', ...(tw ? [p.x?.game ?? '–', p.x?.quiz ?? '–'] : [p.x ? p.x.r : '–']), ...(isExam(e) && !tw ? [p.x ? p.x.w : '–', p.x ? clock(p.x.ms) : '–'] : []), p.mob]), 'students-' + local(e.start).d,
+    mob => ask(`${esc(regs[mob].name)} का रजिस्ट्रेशन और रिज़ल्ट हटाएँ? वह फिर से रजिस्टर कर सकेगा।`, 'रीसेट करें', async () => { const u = regs[mob].uid; if (tw) for (const p of ['exans/' + tw.id + '/' + u, 'regu/' + tw.id + '/' + u, 'regs/' + tw.id + '/' + mob]) await A.set(p, null); if (e.mode === 'quiz') await A.set(`exans/${e.id}/${u}`, null); await A.set(`results/${e.id}/${u}`, null); await A.set(`regu/${e.id}/${u}`, null); await A.set(`regs/${e.id}/${mob}`, null); panel('st', e.id); }));
 }
 function adRooms(el) {
   el.innerHTML = `${A.demo ? `<div class="box stack"><h3>बहुत सारे स्टूडेंट का टेस्ट</h3><p class="mu">टेस्ट छात्र एक-एक करके आएँगे और रूम अपने आप बनेंगे। इवेंट चालू हो तो वे इवेंट में जाएँगे।</p><div class="row">${[15, 30, 60].map(n => `<button class="b s" data-cr="${n}">${n} छात्र भेजें</button>`).join('')}</div></div>` : ''}
