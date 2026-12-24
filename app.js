@@ -11,6 +11,8 @@ const BAD_TEXT = [46];                                   // PDF prints card 1's 
 const BOT = 'bot';
 
 /* ---------- helpers ---------- */
+// the game must open even if sound.js did not load
+const sfx = typeof snd === 'undefined' ? { scene() {}, quiet() {}, play() {} } : snd;
 const $ = (s, r = document) => r.querySelector(s), $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app'), dlg = $('#dlg');
@@ -27,8 +29,8 @@ function rng(seed) { return () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math
 const pic = p => window.PICS?.[p] || p;                    // the preview build carries pictures in PICS
 let S, me, events = {}, room = null, tick = null, off = [], page = '';
 let unRooms = null;
-const go = (name, html) => { page = name; unRooms?.(); unRooms = null; $('#demo').hidden = !S?.demo || name === 'game'; app.innerHTML = html; soundBtn(); snd.scene(name); scrollTo(0, 0); };
-const soundBtn = () => { const t = $('.gt', app) || $('.hero .top', app) || $('.hero .in', app); if (t) t.insertBefore(snd.button(), t.matches('.top,.gt') ? t.lastElementChild : null); };
+const go = (name, html) => { page = name; unRooms?.(); unRooms = null; $('#demo').hidden = !S?.demo || name === 'game'; app.innerHTML = html; soundBtn(); sfx.scene(name); scrollTo(0, 0); };
+const soundBtn = () => { const t = $('.gt', app) || $('.hero .top', app) || $('.hero .in', app); if (t && sfx.button) t.insertBefore(sfx.button(), t.matches('.top,.gt') ? t.lastElementChild : null); };
 const on = (sel, fn, r) => $$(sel, r).forEach(b => b.onclick = () => fn(b));
 const openDlg = html => { dlg.innerHTML = html; dlg.showModal(); on('[data-x]', () => dlg.close(), dlg); };
 const ask = (q, yes, fn) => { openDlg(`<div class="stack"><h2>${q}</h2><div class="row"><button class="b g" data-x>नहीं</button><button class="b r" id="yes">${yes}</button></div></div>`); $('#yes').onclick = () => { dlg.close(); fn(); }; };
@@ -238,13 +240,18 @@ function leave(tellRoom) {
 }
 const step = (from, next, id = room.id) => S.tx(`rooms/${id}/s`, c => !c ? c : c.n === from ? next(c) : undefined).catch(e => console.warn(e));
 
+/* Cards load in playing order, three at a time, so the first round is ready first even on slow internet. */
+function preload(l) {
+  const q = [...l], one = () => { if (!q.length) return; const im = new Image(); im.onload = im.onerror = one; im.src = pic(`cards/${q.shift()}.webp`); };
+  one(); one(); one();
+}
 /* One loop drives everything from the shared state s = {n: round, at: when it opens}. Any phone may move it on. */
 function frame() {
   const g = room, R = g?.R;
   if (!R?.meta || !R.s) return;
   const now = S.now(), { n, at } = R.s, m = R.meta, live = vals(R.players).filter(p => !p[1].off);
   if (R.players?.[S.uid]?.off && !g.back) { g.back = 1; S.set(`rooms/${g.id}/players/${S.uid}/off`, null).finally(() => g.back = 0); }  // back after a dropped connection
-  g.order ||= (o => { o.slice(0, m.rounds + 1).forEach(c => { new Image().src = pic(`cards/${c}.webp`); }); return o; })(deckOrder(m.seed));
+  g.order ||= (o => { preload(o.slice(0, m.rounds + 1)); return o; })(deckOrder(m.seed));
   if (n === 0) {
     drawWait(R, live, now);
     if ((live.length >= MAXP || now >= m.at) && !g.busy) { g.busy = 1; start(live.length < 2).finally(() => g.busy = 0); }
@@ -257,7 +264,7 @@ function frame() {
   drawGame(R, playing ? n : n - 1, playing, now);
   if (!playing) return;
   const sec = Math.ceil((at + m.limit * 1000 - now) / 1000);
-  if (m.mode !== 'classic' && sec <= 5 && sec > 0 && g.sent !== n && !R.answers?.['r' + n]?.[S.uid] && g.tk !== n + '/' + sec) { g.tk = n + '/' + sec; snd.play('tick'); }
+  if (m.mode !== 'classic' && sec <= 5 && sec > 0 && g.sent !== n && !R.answers?.['r' + n]?.[S.uid] && g.tk !== n + '/' + sec) { g.tk = n + '/' + sec; sfx.play('tick'); }
   const ans = R.answers?.['r' + n] || {}, up = now > at + m.limit * 1000;
   if (up && !ans[S.uid] && g.sent !== n) send(n, -1);
   const first = m.mode === 'classic' && firstIn(R, n);
@@ -281,11 +288,11 @@ function drawWait(R, live, now) {
     $('#ex').onclick = () => { leave(true); home(); };
   }
   $('#lf').textContent = left;
-  if (left <= 5 && left > 0 && room.tk !== left) { room.tk = left; snd.play('tick'); }
+  if (left <= 5 && left > 0 && room.tk !== left) { room.tk = left; sfx.play('tick'); }
   const key = live.map(p => p[0]).join();
   if (room.pk === key && $('#pl').children.length) return;
   room.pk = key;
-  if (room.lc && live.length > room.lc) snd.play('join');
+  if (room.lc && live.length > room.lc) sfx.play('join');
   room.lc = live.length;
   live.sort((a, b) => a[1].j - b[1].j);
   $('#pl').innerHTML = Array.from({ length: MAXP }, (_, i) => live[i] ? `<li class="${live[i][0] === S.uid ? 'me' : ''}"><span class="num">${i + 1}</span><b>${esc(live[i][1].name)}</b><span></span></li>` : `<li><span class="num" style="opacity:.3">${i + 1}</span><span class="mu">खाली जगह</span><span></span></li>`).join('');
@@ -313,7 +320,7 @@ function drawGame(R, n, playing, now) {
   const ans = R.answers?.['r' + r] || {}, mine = ans[S.uid] || (g.sent === r ? {} : null);
   const sig = [r, playing, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
   const part = ready ? 'c' + Math.max(1, Math.ceil((R.s.at - now) / 1000)) : (playing ? 'p' : 'x') + r;
-  if (part !== g.part) { g.part = part; snd.quiet(part[0] === 'x'); snd.play(ready ? 'count' : playing ? 'go' : 'open'); }   // music goes soft while the meaning is read
+  if (part !== g.part) { g.part = part; sfx.quiet(part[0] === 'x'); sfx.play(ready ? 'count' : playing ? 'go' : 'open'); }   // music goes soft while the meaning is read
   if (sig === g.drawn) return;
   const newRound = g.cards !== r + (ready ? 'c' : '');
   g.drawn = sig;
@@ -401,8 +408,8 @@ function tap(el, id, key) {
   const g = room, R = g?.R; if (!R) return;
   const now = S.now(), { n, at } = R.s;
   if (n > R.meta.rounds || now < at || now > at + R.meta.limit * 1000 || g.sent === n || R.answers?.['r' + n]?.[S.uid] || now < g.lockUntil || g.cards != n) return;
-  if (id === key) { g.hit = n; snd.play('right'); el.className = 'z'; send(n, now - at); }
-  else { g.wrong++; snd.play('wrong'); g.lockUntil = now + 600; el.className = 'x'; setTimeout(() => { if (el.className === 'x') el.className = ''; }, 600); if (g.wrong >= 3) send(n, -1); }
+  if (id === key) { g.hit = n; sfx.play('right'); el.className = 'z'; send(n, now - at); }
+  else { g.wrong++; sfx.play('wrong'); g.lockUntil = now + 600; el.className = 'x'; setTimeout(() => { if (el.className === 'x') el.className = ''; }, 600); if (g.wrong >= 3) send(n, -1); }
   g.drawn = ''; frame();
 }
 
@@ -422,7 +429,7 @@ async function final(R) {
     <section class="sheet" style="margin-top:18px"><div class="in stack">${rankList(t, true)}<p class="mu">${note}</p>
     <div class="row">${m.ev ? '' : '<button class="b" id="ag">फिर खेलें</button>'}<button class="b g" id="hm">होम</button></div>
     <h2 style="margin-top:10px">इस गेम के चित्र</h2><p class="mu">चित्र दबाकर अर्थ पढ़ें।</p>${gallery(seen)}</div></section>`);
-  snd.play(pos === 1 ? 'win' : 'end');
+  sfx.play(pos === 1 ? 'win' : 'end');
   if ($('#ag')) $('#ag').onclick = () => match(null, m.rounds, m.mode);
   $('#hm').onclick = home; bindGal();
 }
@@ -568,10 +575,12 @@ async function adOpen(el) {
 /* ---------- start ---------- */
 (async () => {
   waiting('Jaina Dobble खुल रहा है…');
-  try { S = window.store = await openStore(); } catch (x) { console.warn(x); return waiting('कनेक्शन नहीं हुआ। इंटरनेट जाँचकर पेज फिर खोलें।'); }
+  const retry = t => { waiting(t); $('.hero', app).insertAdjacentHTML('beforeend', '<button class="b" id="again">फिर कोशिश करें</button>'); $('.hero', app).style.alignContent = 'center'; $('.hero', app).style.gap = '18px'; $('#again').onclick = () => location.reload(); };
+  const slow = setTimeout(() => retry('इंटरनेट धीमा है। थोड़ा रुकें…'), 10000);   // still opens by itself when the answer comes
+  try { S = window.store = await openStore(); } catch (x) { console.warn(x); clearTimeout(slow); return retry('कनेक्शन नहीं हुआ। इंटरनेट जाँचें।'); }
   me = mem.get('jd-me');
   let first = true;
-  S.on('events', v => { events = v || {}; if (first || (page === 'home' && !dlg.open)) home(); first = false; });
+  S.on('events', v => { clearTimeout(slow); events = v || {}; if (first || (page === 'home' && !dlg.open)) home(); first = false; });
   // the home screen follows the event clock
   let was = '';
   setInterval(() => { const e = currentEvent(), k = e ? e.id + phase(e) : ''; if (was !== k && page === 'home' && !dlg.open) { if (was !== '') home(); } if (page === 'home') was = k || '-'; }, 3000);
