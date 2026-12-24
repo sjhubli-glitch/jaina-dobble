@@ -3,7 +3,8 @@
 // after a round: GLOW = matching picture highlighted on both cards, HOLD = its reverse stays open, then the next round
 const WAIT = 90000, MAXP = 6, READY = 4000, GLOW = 1500, HOLD = 5000, GRACE = 1500, FINISH = 30 * 60000;
 const DEF = { c: 10, s: 10, w: 3, limit: 20 };           // correct, speed bonus (max), wrong tap (minus), seconds
-const ROUNDS = [[20, '20 राउंड'], [40, '40 राउंड'], [56, 'सभी 57 कार्ड']];
+const ROUNDS = [[28, '28 राउंड (पूरा)'], [20, '20 राउंड (छोटा)']];   // 57 cards, 2 new cards a round: 28 rounds is the whole pack
+const slot = n => n === 28 ? 40 : n;                       // the database rules know the boards 20, 40 and 56, so 28-round scores are kept in 40
 const MODES = { classic: ['Classic Battle', 'जो सबसे पहले सही चित्र दबाए, राउंड उसी का। समय की सीमा नहीं।'], speed: ['Speed Challenge', 'घड़ी चलेगी। हर सही जवाब पर अंक, जितना जल्दी उतना ज़्यादा।'] };
 const CLASSIC_CAP = 120;                                 // a classic round closes by itself after this many seconds
 const TWINS = [[51, 52], [47, 48], [28, 29, 30]];        // pictures that look almost the same in print
@@ -56,12 +57,12 @@ function deckOrder(seed) {
   }
   return best;
 }
-/* Two fresh cards for every round, the same on every phone. Up to 28 rounds no card comes twice (57 cards = 28 pairs).
-   In longer games a card may come once more, but only after all others and never close by. An answer does not repeat while another is possible. */
+/* Two fresh cards for every round, the same on every phone. In a 28 or 20 round game no card comes twice (57 cards = 28 pairs).
+   In longer games (old events of 40 or 56 rounds) a card may come once more, but only after all others and never close by. An answer does not repeat while another is possible. */
 function deckPairs(seed, R) {
   const r = rng(seed), mix = l => { for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l; };
   let best = null, low = 1e9;
-  for (let k = 0; k < 12 && low; k++) {
+  for (let k = 0; k < (R > 28 ? 12 : 200) && low; k++) {
     const used = Array(58).fill(0), last = Array(58).fill(-99), ans = {}, at = {}, out = [];
     let bad = 0;
     for (let n = 0; n < R; n++) {
@@ -72,7 +73,7 @@ function deckPairs(seed, R) {
         if (c < cost) { cost = c; pick = b; if (!c) break; }
       }
       const s = common(a, pick);
-      if (ans[s]) bad += 25; if (n - last[pick] < 6 || n - last[a] < 6) bad += 60; if (confusing(a, pick)) bad += 8;
+      if (n < 28 && used[a] + used[pick]) bad += 100; if (ans[s]) bad += 25; if (n - last[pick] < 6 || n - last[a] < 6) bad += 60; if (confusing(a, pick)) bad += 8;
       ans[s] = 1; at[s] = n; for (const c of [a, pick]) { used[c]++; last[c] = n; }
       out.push([a, pick]);
     }
@@ -124,7 +125,7 @@ const when = e => `${dt(e.start)}, ${tm(e.start)} से ${dt(e.end) === dt(e.st
 const roundName = n => (ROUNDS.find(r => r[0] === n) || [n, n + ' राउंड'])[1];
 
 /* ---------- home ---------- */
-let pick = 20, mode = 'speed';
+let pick = 28, mode = 'speed';
 const modeSeg = m => `<div class="seg">${vals(MODES).map(([k, x]) => `<button type="button" data-m="${k}" aria-pressed="${k === m}">${x[0]}</button>`).join('')}</div>`;
 const modeName = m => MODES[m || 'speed'][0];
 async function home() {
@@ -452,7 +453,7 @@ async function final(R) {
   if (m.ev && S.demo) await saveTest(g.id, R, t);
   try {
     if (m.ev) { if (!await S.get(`results/${m.ev}/${S.uid}`)) await S.set(`results/${m.ev}/${S.uid}`, rec); note = `इवेंट का रिज़ल्ट ${tm(e?.end || events[m.ev].end)} के बाद खुलेगा।`; }
-    else { const k = `board/${m.mode === 'classic' ? 'c' : ''}${m.rounds}/${S.uid}`, o = await S.get(k); if (!o || rec.m > o.m) { await S.set(k, rec); note = 'लीडरबोर्ड में यह आपका सबसे अच्छा स्कोर है।'; } else note = `आपका सबसे अच्छा स्कोर ${o.m} है।`; }
+    else { const k = `board/${m.mode === 'classic' ? 'c' : ''}${slot(m.rounds)}/${S.uid}`, o = await S.get(k); if (!o || rec.m > o.m) { await S.set(k, rec); note = 'लीडरबोर्ड में यह आपका सबसे अच्छा स्कोर है।'; } else note = `आपका सबसे अच्छा स्कोर ${o.m} है।`; }
   } catch (x) { console.warn(x); note = 'अंक सेव नहीं हुए। इस स्क्रीन का फोटो लेकर एडमिन को भेजें।'; }
   const seen = [...new Set(g.pairs.map(([a, b]) => common(a, b)))];
   go('final', `<header class="hero"><div class="in"><h1>${pos === 1 ? 'आप जीत गए!' : `आप ${pos} नंबर पर रहे`}</h1><p>${my.m} अंक. ${m.rounds} में से ${my.r} सही.</p></div></header>
@@ -492,7 +493,7 @@ async function results(tab, evId) {
     if ($('#es')) $('#es').onchange = ev => results('ev', ev.target.value);
   } else {
     const draw = async n => {
-      let b; try { b = rankList(vals(await S.top('board/' + (mode === 'classic' ? 'c' : '') + n, 100)).map(([id, p]) => ({ id, ...p })).sort(byRank)); } catch (x) { b = '<p class="err">लीडरबोर्ड नहीं खुला। इंटरनेट जाँचें।</p>'; }
+      let b; try { b = rankList(vals(await S.top('board/' + (mode === 'classic' ? 'c' : '') + slot(n), 100)).map(([id, p]) => ({ id, ...p })).sort(byRank)); } catch (x) { b = '<p class="err">लीडरबोर्ड नहीं खुला। इंटरनेट जाँचें।</p>'; }
       if (!rb.isConnected) return;
       rb.innerHTML = `${modeSeg(mode)}<div class="seg">${ROUNDS.map(([k, t]) => `<button data-b="${k}" aria-pressed="${k === n}">${t}</button>`).join('')}</div>${b}`;
       on('[data-b]', x => draw(+x.dataset.b), rb); on('[data-m]', x => { mode = x.dataset.m; draw(n); }, rb);
@@ -533,7 +534,7 @@ async function adEvents(el) {
 }
 function evForm(e) {
   const s = local(e?.start || S.now() + 86400000), f = local(e?.end || S.now() + 86400000 + 3600000), st = e ? s.t : '20:00', ft = e ? f.t : '21:00';
-  let rounds = e?.rounds || 20, md = e?.mode || 'speed';
+  let rounds = e?.rounds || 28, md = e?.mode || 'speed';
   openDlg(`<form class="stack" id="ef"><h2>${e ? 'इवेंट बदलें' : 'नया इवेंट'}</h2><label>इवेंट का नाम<input id="en" maxlength="50" required value="${esc(e?.name)}"></label>
     <label>तारीख<input id="ed" type="date" required value="${s.d}"></label><div class="two"><label>शुरू<input id="e1" type="time" required value="${st}"></label><label>समाप्त<input id="e2" type="time" required value="${ft}"></label></div>
     ${modeSeg(md)}<p class="mu">इवेंट के लिए Speed Challenge बेहतर है: Classic में अंक साथ वाले खिलाड़ियों पर निर्भर होते हैं।</p>
@@ -594,9 +595,9 @@ function adRooms(el) {
   unRooms = () => { un(); clearInterval(t); };
 }
 async function adOpen(el) {
-  const [p, ...b] = await Promise.all([A.get('players'), ...['c20', 'c40', 'c56', '20', '40', '56'].map(r => A.get('board/' + r))]);
+  const [p, ...b] = await Promise.all([A.get('players'), ...['c20', 'c40', '20', '40'].map(r => A.get('board/' + r))]);
   el.innerHTML = `<p class="mu">सभी खिलाड़ी और उनका सबसे अच्छा ओपन स्कोर (C = Classic, S = Speed)।</p>`;
-  table(el, ['नाम', 'मोबाइल', 'C20', 'C40', 'C57', 'S20', 'S40', 'S57'], vals(p).sort((x, y) => y[1].at - x[1].at).map(([u, x]) => [x.name, x.mob, ...b.map(o => o?.[u]?.m ?? '–')]), 'open-players');
+  table(el, ['नाम', 'मोबाइल', 'C20', 'C28', 'S20', 'S28'], vals(p).sort((x, y) => y[1].at - x[1].at).map(([u, x]) => [x.name, x.mob, ...b.map(o => o?.[u]?.m ?? '–')]), 'open-players');
   el.insertAdjacentHTML('beforeend', `<div class="row"><button class="b g" id="cb">लीडरबोर्ड खाली करें</button><button class="b g" id="cr">पुराने रूम साफ करें</button></div>`);
   $('#cb').onclick = () => ask('पूरा ओपन लीडरबोर्ड हमेशा के लिए खाली करें?', 'खाली करें', async () => { await A.set('board', null); panel('op'); });
   $('#cr').onclick = () => ask('सभी रूम हटाएँ? अभी चल रहे गेम भी बंद हो जाएँगे।', 'साफ करें', async () => { await A.set('rooms', null); await A.set('lobby', null); tell('रूम साफ हो गए।'); });
