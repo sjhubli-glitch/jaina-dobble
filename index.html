@@ -55,7 +55,9 @@ ol.rank{list-style:none;margin:0;padding:0}
 .gal img{width:100%;aspect-ratio:1;object-fit:contain;display:block;margin-bottom:4px}
 /* game */
 #game{height:100vh;height:100dvh;display:grid;grid-template-rows:auto auto 62px minmax(0,1fr);gap:6px;padding:8px 10px;max-width:1200px;margin:auto;color:#fff}
-.gt{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;font-weight:700}
+.snd{flex:none;width:44px;height:44px;border:0;border-radius:12px;background:var(--deep);font-size:21px;line-height:1;padding:0;display:grid;place-items:center}.top>.snd{margin-left:auto}.hero .in{position:relative}.in:not(.top)>.snd{position:absolute;right:0;top:0}.in:not(.top):has(>.snd) h1{padding-right:56px}
+.top .link{white-space:nowrap}#who{max-width:min(23vw,220px);overflow:hidden;text-overflow:ellipsis}.hero .in:not(.top) .top h1{font-size:clamp(20px,7vw,50px);white-space:nowrap;flex:none}
+.gt{display:grid;grid-template-columns:auto 1fr auto auto;gap:12px;align-items:center;font-weight:700}
 .bar{height:12px;border-radius:9px;background:var(--deep);overflow:hidden}.bar i{display:block;height:100%;background:var(--gold);width:100%}
 .ps{display:flex;gap:6px;overflow-x:auto}.ps span{flex:1 0 auto;background:var(--deep);border-radius:10px;padding:3px 9px;font-size:14px;white-space:nowrap}
 .ps .me{background:#fff;color:var(--ink)}.ps b{font-family:"Baloo 2"}.ps .ok::after{content:" ✓";color:#52d98a;font-weight:800}.ps .me.ok::after{color:var(--ok)}
@@ -92,9 +94,10 @@ table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;p
 <main id="app"></main>
 <dialog id="dlg"></dialog>
 
-<script src="config.js"></script>
-<script src="deck.js"></script>
-<script src="store.js"></script>
-<script src="app.js"></script>
+<script src="config.js?v=35"></script>
+<script src="deck.js?v=35"></script>
+<script src="store.js?v=35"></script>
+<script src="sound.js?v=35"></script>
+<script src="app.js?v=35"></script>
 </body>
 </html>

@@ -27,7 +27,8 @@ function rng(seed) { return () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math
 const pic = p => window.PICS?.[p] || p;                    // the preview build carries pictures in PICS
 let S, me, events = {}, room = null, tick = null, off = [], page = '';
 let unRooms = null;
-const go = (name, html) => { page = name; unRooms?.(); unRooms = null; $('#demo').hidden = !S?.demo || name === 'game'; app.innerHTML = html; scrollTo(0, 0); };
+const go = (name, html) => { page = name; unRooms?.(); unRooms = null; $('#demo').hidden = !S?.demo || name === 'game'; app.innerHTML = html; soundBtn(); snd.scene(name); scrollTo(0, 0); };
+const soundBtn = () => { const t = $('.gt', app) || $('.hero .top', app) || $('.hero .in', app); if (t) t.insertBefore(snd.button(), t.matches('.top,.gt') ? t.lastElementChild : null); };
 const on = (sel, fn, r) => $$(sel, r).forEach(b => b.onclick = () => fn(b));
 const openDlg = html => { dlg.innerHTML = html; dlg.showModal(); on('[data-x]', () => dlg.close(), dlg); };
 const ask = (q, yes, fn) => { openDlg(`<div class="stack"><h2>${q}</h2><div class="row"><button class="b g" data-x>नहीं</button><button class="b r" id="yes">${yes}</button></div></div>`); $('#yes').onclick = () => { dlg.close(); fn(); }; };
@@ -255,6 +256,8 @@ function frame() {
   if (S.demo) simulate(R, n, playing, now);
   drawGame(R, playing ? n : n - 1, playing, now);
   if (!playing) return;
+  const sec = Math.ceil((at + m.limit * 1000 - now) / 1000);
+  if (m.mode !== 'classic' && sec <= 5 && sec > 0 && g.sent !== n && !R.answers?.['r' + n]?.[S.uid] && g.tk !== n + '/' + sec) { g.tk = n + '/' + sec; snd.play('tick'); }
   const ans = R.answers?.['r' + n] || {}, up = now > at + m.limit * 1000;
   if (up && !ans[S.uid] && g.sent !== n) send(n, -1);
   const first = m.mode === 'classic' && firstIn(R, n);
@@ -278,9 +281,12 @@ function drawWait(R, live, now) {
     $('#ex').onclick = () => { leave(true); home(); };
   }
   $('#lf').textContent = left;
+  if (left <= 5 && left > 0 && room.tk !== left) { room.tk = left; snd.play('tick'); }
   const key = live.map(p => p[0]).join();
   if (room.pk === key && $('#pl').children.length) return;
   room.pk = key;
+  if (room.lc && live.length > room.lc) snd.play('join');
+  room.lc = live.length;
   live.sort((a, b) => a[1].j - b[1].j);
   $('#pl').innerHTML = Array.from({ length: MAXP }, (_, i) => live[i] ? `<li class="${live[i][0] === S.uid ? 'me' : ''}"><span class="num">${i + 1}</span><b>${esc(live[i][1].name)}</b><span></span></li>` : `<li><span class="num" style="opacity:.3">${i + 1}</span><span class="mu">खाली जगह</span><span></span></li>`).join('');
   $('#wb').innerHTML = live.length > 1 && (S.demo || (m.priv && m.host === S.uid)) ? '<button class="b" id="st">अभी शुरू करें</button>' : live.length < 2 && !m.ev ? '<button class="b" id="st">अभी कंप्यूटर से खेलें</button>' : `<p class="mu">${live.length < 2 ? 'कोई न आया तो कंप्यूटर आपके साथ खेलेगा।' : 'समय पूरा होते ही या 6 खिलाड़ी होते ही गेम शुरू होगा।'}</p>`;
@@ -306,6 +312,8 @@ function drawGame(R, n, playing, now) {
   if ($('#nc')) $('#nc').textContent = Math.max(1, Math.ceil((R.s.at - now) / 1000));
   const ans = R.answers?.['r' + r] || {}, mine = ans[S.uid] || (g.sent === r ? {} : null);
   const sig = [r, playing, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
+  const part = ready ? 'c' + Math.max(1, Math.ceil((R.s.at - now) / 1000)) : (playing ? 'p' : 'x') + r;
+  if (part !== g.part) { g.part = part; snd.quiet(part[0] === 'x'); snd.play(ready ? 'count' : playing ? 'go' : 'open'); }   // music goes soft while the meaning is read
   if (sig === g.drawn) return;
   const newRound = g.cards !== r + (ready ? 'c' : '');
   g.drawn = sig;
@@ -393,8 +401,8 @@ function tap(el, id, key) {
   const g = room, R = g?.R; if (!R) return;
   const now = S.now(), { n, at } = R.s;
   if (n > R.meta.rounds || now < at || now > at + R.meta.limit * 1000 || g.sent === n || R.answers?.['r' + n]?.[S.uid] || now < g.lockUntil || g.cards != n) return;
-  if (id === key) { g.hit = n; el.className = 'z'; send(n, now - at); }
-  else { g.wrong++; g.lockUntil = now + 600; el.className = 'x'; setTimeout(() => { if (el.className === 'x') el.className = ''; }, 600); if (g.wrong >= 3) send(n, -1); }
+  if (id === key) { g.hit = n; snd.play('right'); el.className = 'z'; send(n, now - at); }
+  else { g.wrong++; snd.play('wrong'); g.lockUntil = now + 600; el.className = 'x'; setTimeout(() => { if (el.className === 'x') el.className = ''; }, 600); if (g.wrong >= 3) send(n, -1); }
   g.drawn = ''; frame();
 }
 
@@ -414,6 +422,7 @@ async function final(R) {
     <section class="sheet" style="margin-top:18px"><div class="in stack">${rankList(t, true)}<p class="mu">${note}</p>
     <div class="row">${m.ev ? '' : '<button class="b" id="ag">फिर खेलें</button>'}<button class="b g" id="hm">होम</button></div>
     <h2 style="margin-top:10px">इस गेम के चित्र</h2><p class="mu">चित्र दबाकर अर्थ पढ़ें।</p>${gallery(seen)}</div></section>`);
+  snd.play(pos === 1 ? 'win' : 'end');
   if ($('#ag')) $('#ag').onclick = () => match(null, m.rounds, m.mode);
   $('#hm').onclick = home; bindGal();
 }
