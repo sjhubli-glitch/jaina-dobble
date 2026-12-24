@@ -56,6 +56,32 @@ function deckOrder(seed) {
   }
   return best;
 }
+/* Two fresh cards for every round, the same on every phone. Up to 28 rounds no card comes twice (57 cards = 28 pairs).
+   In longer games a card may come once more, but only after all others and never close by. An answer does not repeat while another is possible. */
+function deckPairs(seed, R) {
+  const r = rng(seed), mix = l => { for (let i = l.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [l[i], l[j]] = [l[j], l[i]]; } return l; };
+  let best = null, low = 1e9;
+  for (let k = 0; k < 12 && low; k++) {
+    const used = Array(58).fill(0), last = Array(58).fill(-99), ans = {}, at = {}, out = [];
+    let bad = 0;
+    for (let n = 0; n < R; n++) {
+      const l = mix(DECK.map((_, i) => i + 1)).sort((x, y) => used[x] - used[y] || (used[x] ? last[x] - last[y] : 0)), a = l[0];
+      let pick = 0, cost = 1e9;
+      for (const b of l.slice(1)) {
+        const s = common(a, b), c = used[b] * 40 + (n - last[b] < 6 ? 60 : 0) + (ans[s] ? 25 + (n - at[s] < 8 ? 50 : 0) : 0) + (confusing(a, b) ? 8 : 0);
+        if (c < cost) { cost = c; pick = b; if (!c) break; }
+      }
+      const s = common(a, pick);
+      if (ans[s]) bad += 25; if (n - last[pick] < 6 || n - last[a] < 6) bad += 60; if (confusing(a, pick)) bad += 8;
+      ans[s] = 1; at[s] = n; for (const c of [a, pick]) { used[c]++; last[c] = n; }
+      out.push([a, pick]);
+    }
+    if (bad < low) { low = bad; best = out; }
+  }
+  return best;
+}
+// rooms made before this change keep the old way: one card stays for the next round
+const roomPairs = m => m.v === 2 ? deckPairs(m.seed, m.rounds) : (o => Array.from({ length: m.rounds }, (_, i) => [o[i], o[i + 1]]))(deckOrder(m.seed));
 const botPlay = (seed, n, limit) => { const r = rng(seed + n * 7919); r(); return r() < .82 ? { w: r() < .2 ? 1 : 0, t: Math.round(limit * 1000 * (.28 + r() * .55)) } : { w: 1, t: -1 }; };
 
 /* ---------- marks ---------- */
@@ -177,7 +203,7 @@ async function create(rounds, e, id, at, priv, md) {
   md = e ? e.mode || 'speed' : md;
   const old = await S.get('rooms/' + id);
   if (old) return false;
-  await S.set(`rooms/${id}/meta`, { rounds, seed: Math.floor(Math.random() * 1e9), at, priv: !!priv, host: S.uid, ev: e?.id || '', mode: md, limit: md === 'classic' ? CLASSIC_CAP : e?.limit || DEF.limit, c: e?.c ?? DEF.c, s: e?.s ?? DEF.s, w: e?.w ?? DEF.w });
+  await S.set(`rooms/${id}/meta`, { v: 2, rounds, seed: Math.floor(Math.random() * 1e9), at, priv: !!priv, host: S.uid, ev: e?.id || '', mode: md, limit: md === 'classic' ? CLASSIC_CAP : e?.limit || DEF.limit, c: e?.c ?? DEF.c, s: e?.s ?? DEF.s, w: e?.w ?? DEF.w });
   await S.set(`rooms/${id}/s`, { n: 0, at });
   return true;
 }
@@ -251,7 +277,7 @@ function frame() {
   if (!R?.meta || !R.s) return;
   const now = S.now(), { n, at } = R.s, m = R.meta, live = vals(R.players).filter(p => !p[1].off);
   if (R.players?.[S.uid]?.off && !g.back) { g.back = 1; S.set(`rooms/${g.id}/players/${S.uid}/off`, null).finally(() => g.back = 0); }  // back after a dropped connection
-  g.order ||= (o => { preload(o.slice(0, m.rounds + 1)); return o; })(deckOrder(m.seed));
+  g.pairs ||= (o => { preload([...new Set(o.flat())]); return o; })(roomPairs(m));
   if (n === 0) {
     drawWait(R, live, now);
     if ((live.length >= MAXP || now >= m.at) && !g.busy) { g.busy = 1; start(live.length < 2).finally(() => g.busy = 0); }
@@ -308,7 +334,7 @@ function drawWait(R, live, now) {
 }
 
 function drawGame(R, n, playing, now) {
-  const g = room, m = R.meta, ready = n === 0, r = Math.max(1, n), a = g.order[r - 1], b = g.order[r], key = common(a, b);
+  const g = room, m = R.meta, ready = n === 0, r = Math.max(1, n), [a, b] = g.pairs[r - 1], key = common(a, b);
   if (page !== 'game') {
     go('game', `<div id="game"><div class="gt"><span id="rn"></span><div class="bar"><i id="tb"></i></div><button class="link" id="ex">बाहर</button></div><div class="ps" id="ps"></div><div class="say" id="say" aria-live="polite"></div><div class="bd"><div class="cd" id="ca"></div><div class="cd" id="cb"></div><div id="rv" hidden></div></div></div>`);
     $('#ex').onclick = () => ask(g.e ? 'इवेंट से बाहर जाएँ? समय चलता रहेगा।' : 'गेम छोड़ दें?', 'बाहर जाएँ', () => { leave(true); home(); });
@@ -428,7 +454,7 @@ async function final(R) {
     if (m.ev) { if (!await S.get(`results/${m.ev}/${S.uid}`)) await S.set(`results/${m.ev}/${S.uid}`, rec); note = `इवेंट का रिज़ल्ट ${tm(e?.end || events[m.ev].end)} के बाद खुलेगा।`; }
     else { const k = `board/${m.mode === 'classic' ? 'c' : ''}${m.rounds}/${S.uid}`, o = await S.get(k); if (!o || rec.m > o.m) { await S.set(k, rec); note = 'लीडरबोर्ड में यह आपका सबसे अच्छा स्कोर है।'; } else note = `आपका सबसे अच्छा स्कोर ${o.m} है।`; }
   } catch (x) { console.warn(x); note = 'अंक सेव नहीं हुए। इस स्क्रीन का फोटो लेकर एडमिन को भेजें।'; }
-  const seen = [...new Set(g.order.slice(0, m.rounds + 1).slice(1).map((c, i) => common(g.order[i], c)))];
+  const seen = [...new Set(g.pairs.map(([a, b]) => common(a, b)))];
   go('final', `<header class="hero"><div class="in"><h1>${pos === 1 ? 'आप जीत गए!' : `आप ${pos} नंबर पर रहे`}</h1><p>${my.m} अंक. ${m.rounds} में से ${my.r} सही.</p></div></header>
     <section class="sheet" style="margin-top:18px"><div class="in stack">${rankList(t, true)}<p class="mu">${note}</p>
     <div class="row">${m.ev ? '' : '<button class="b" id="ag">फिर खेलें</button>'}<button class="b g" id="hm">होम</button></div>
