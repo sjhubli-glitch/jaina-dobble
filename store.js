@@ -36,7 +36,7 @@ function localStore() {
   uid ||= 'u' + Math.random().toString(36).slice(2, 10);
   try { sessionStorage.setItem('jd-uid', uid); } catch (e) {}
   return {
-    demo: true, uid, now: () => Date.now(),
+    demo: true, uid, now: () => Date.now(), stamp: () => Date.now(),
     get: async p => dig(p),
     set: async (p, v) => put(p, v),
     tx: async (p, fn) => { const v = fn(dig(p)); if (v === undefined) return { ok: false, v: dig(p) }; put(p, v); return { ok: true, v }; },
@@ -54,7 +54,7 @@ function wrapFirebase(app, uid) {
   let off = 0;
   db.ref('.info/serverTimeOffset').on('value', s => { off = s.val() || 0; });
   return {
-    demo: false, uid, now: () => Date.now() + off,
+    demo: false, uid, now: () => Date.now() + off, stamp: () => firebase.database.ServerValue.TIMESTAMP,
     get: async p => (await db.ref(p).get()).val(),
     set: (p, v) => db.ref(p).set(v ?? null),
     // the first pass can see null before the server answers, so fn must accept null
