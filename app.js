@@ -362,12 +362,26 @@ function drawWait(R, live, now) {
 /* has the computer finished this round? when it cannot find the picture it gives up near the end */
 const botDone = (R, n, now) => { if (!R.s?.bot) return true; const b = botFor(R.meta, n); return now - R.s.at >= (b.t >= 0 ? b.t : R.meta.limit * 850); };
 const cardHtml = c => `<img src="${pic(`cards/${c}.webp`)}" alt="" draggable="false">` + DECK[c - 1].map(([id, x, y, w, h], i) => `<button data-s="${id}" aria-label="चित्र ${i + 1}" style="left:${x - 1}%;top:${y - 1}%;width:${w + 2}%;height:${h + 2}%"></button>`).join('');
+/* The two round cards are made as big as the space allows: side by side, one above the other, or a little diagonal so that empty corners are used. */
+function fitCards(bd) {
+  const fit = () => {
+    const W = bd.clientWidth - 4, H = bd.clientHeight - 4, gap = 7, [p, q] = $$('.cd', bd);
+    bd.classList.toggle('wide', W > H);
+    if (!q || W < 40 || H < 40) return;
+    let D = Math.min(W, H); while (D > 40 && Math.hypot(W - D, H - D) < D + gap) D -= .5;
+    let x = W - D, y = H - D;
+    if (W > H) x = Math.min(x, Math.sqrt(Math.max(0, (D + gap) ** 2 - y * y))); else y = Math.min(y, Math.sqrt(Math.max(0, (D + gap) ** 2 - x * x)));
+    const l = 2 + (W - D - x) / 2, t = 2 + (H - D - y) / 2;
+    [[p, l, t], [q, l + x, t + y]].forEach(([c, X, Y]) => { c.style.position = 'absolute'; c.style.width = c.style.height = D + 'px'; c.style.left = X + 'px'; c.style.top = Y + 'px'; });
+  };
+  const ro = new ResizeObserver(fit); ro.observe(bd); fit(); return ro;
+}
 function drawGame(R, n, playing, now) {
   const g = room, m = R.meta, ready = n === 0, r = Math.max(1, n), [a, b] = g.pairs[r - 1], key = common(a, b);
   if (page !== 'game') {
     go('game', `<div id="game"><div class="gt"><span id="rn"></span><div class="bar"><i id="tb"></i></div><button class="link" id="ex">बाहर</button></div><div class="ps" id="ps"></div><div class="say" id="say" aria-live="polite"></div><div class="bd"><div class="cd" id="ca"></div><div class="cd" id="cb"></div><div id="rv" hidden></div></div></div>`);
     $('#ex').onclick = () => ask(g.e ? 'इवेंट से बाहर जाएँ? समय चलता रहेगा।' : 'गेम छोड़ दें?', 'बाहर जाएँ', () => { leave(true); home(); });
-    const bd = $('.bd'); g.ro = new ResizeObserver(() => bd.classList.toggle('wide', bd.clientWidth > bd.clientHeight)); g.ro.observe(bd);
+    const bd = $('.bd'); g.ro = fitCards(bd);
     g.drawn = '';
   }
   if (playing && g.wn !== n) { g.wn = n; g.wrong = 0; g.lockUntil = 0; }
@@ -416,6 +430,7 @@ function drawReverse(R, r, hide, id) {
   const rv = $('#rv');
   rv.hidden = hide;
   if (hide) return;
+  if (room.said !== r) { room.said = r; sfx.say?.(NAMES[id - 1]); }          // only the name is spoken, once
   rv.innerHTML = `<div class="rh"><img src="${pic(`sym/${id}.webp`)}" alt=""><div><b>${NAMES[id - 1]}</b><small>सही चित्र</small></div></div>
     <div class="rt">${BAD_TEXT.includes(id) ? '<p>इस कार्ड का सही विवरण अभी आना बाकी है।</p>' : `<img src="${pic(`text/${id}.webp`)}" alt="${NAMES[id - 1]} का विवरण">`}</div>
     <div class="row"><p class="nx">${r === lastOf(R) ? 'रिज़ल्ट' : 'अगला राउंड'} <b id="nc">${HOLD / 1000}</b> सेकंड में</p></div>`;
@@ -640,7 +655,7 @@ function soloRun(e, at) {
   preload([...new Set(pairs.slice(log.length).flat())]);
   go('solo', `<div id="game"><div class="gt"><span id="xt" class="num"></span><div class="bar"><i id="tb"></i></div><button class="link" id="ex">जमा करें</button></div><div class="ps"><span class="me" id="rn"></span><button class="b g s" id="sk">यह राउंड छोड़ें</button></div><div class="say" id="say"></div><div class="bd"><div class="cd" id="ca"></div><div class="cd" id="cb"></div></div></div>`);
   sfx.mood('learn');
-  const bd = $('.bd'); new ResizeObserver(() => bd.classList.toggle('wide', bd.clientWidth > bd.clientHeight)).observe(bd);
+  const bd = $('.bd'); fitCards(bd);
   const say = (t, c = '') => { const s = $('#say'); if (s) { s.textContent = t; s.className = 'say ' + c; } };
   const next = right => { log.push([right ? 1 : 0, bad, S.now() - from]); bad = 0; mem.set(key, log); busy = true; setTimeout(() => { busy = false; if (sent) return; if (log.length >= N) finish(); else draw(); }, right ? 700 : 900); };
   const draw = () => {
@@ -738,7 +753,7 @@ const OLD_RULES = 'प्रश्न परीक्षा के लिए Fir
 
 /* ---------- learn ---------- */
 const gallery = l => `<div class="gal">${l.map(i => `<button data-l="${i}"><img loading="lazy" src="${pic(`sym/${i}.webp`)}" alt="">${NAMES[i - 1]}</button>`).join('')}</div>`;
-const bindGal = () => on('[data-l]', b => { const i = +b.dataset.l; openDlg(`<div class="stack">${BAD_TEXT.includes(i) ? `<img src="${pic(`sym/${i}.webp`)}" alt="" style="width:60%;margin:auto"><h2 style="text-align:center">${NAMES[i - 1]}</h2><p class="mu" style="text-align:center">इस कार्ड का सही विवरण अभी आना बाकी है।</p>` : `<img class="tx" src="${pic(`text/${i}.webp`)}" alt="${NAMES[i - 1]} का विवरण">`}<button class="b" data-x>बंद करें</button></div>`); });
+const bindGal = () => on('[data-l]', b => { const i = +b.dataset.l; sfx.say?.(NAMES[i - 1]); openDlg(`<div class="stack">${BAD_TEXT.includes(i) ? `<img src="${pic(`sym/${i}.webp`)}" alt="" style="width:60%;margin:auto"><h2 style="text-align:center">${NAMES[i - 1]}</h2><p class="mu" style="text-align:center">इस कार्ड का सही विवरण अभी आना बाकी है।</p>` : `<img class="tx" src="${pic(`text/${i}.webp`)}" alt="${NAMES[i - 1]} का विवरण">`}<button class="b" data-x>बंद करें</button></div>`); });
 function learn() {
   go('learn', `<header class="hero"><div class="in top"><h1 style="font-size:32px">57 चित्र सीखें</h1><button class="link" id="hm">होम</button></div></header><section class="sheet" style="margin-top:16px"><div class="in stack"><p class="mu">चित्र दबाकर उसका अर्थ पढ़ें।</p>${gallery(NAMES.map((_, i) => i + 1))}</div></section>`);
   $('#hm').onclick = home; bindGal();

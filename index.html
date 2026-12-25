@@ -68,10 +68,8 @@ ol.rank{list-style:none;margin:0;padding:0}
 .ps .me{background:#fff;color:var(--ink)}.ps b{font-family:"Baloo 2"}.ps .ok::after{content:" ✓";color:var(--ok);font-weight:800}.ps .me.ok::after{color:var(--ok)}
 .say{background:#fff;box-shadow:0 2px 8px #6b4a2026;color:var(--ink);border-radius:14px;display:flex;align-items:center;justify-content:center;gap:10px;padding:4px 12px;font-weight:700;line-height:1.2;text-align:center}
 .say img{height:52px;width:52px;object-fit:contain}.say.good{background:#d9f7e4}.say.bad{background:#ffe0dc}
-.bd{position:relative;display:flex;gap:8px;align-items:center;justify-content:center;flex-direction:column;container-type:size}
-.cd{--z:min(100cqw,49cqh);width:var(--z);height:var(--z);position:relative;border-radius:50%;background:#fff;flex:none;box-shadow:0 0 0 2px var(--line),0 4px 16px #6b4a2038}
-@container (min-aspect-ratio:1/1){.cd{--z:min(49cqw,100cqh)}}
-.wide{flex-direction:row}
+.bd{position:relative}
+.cd{position:absolute;border-radius:50%;background:#fff;box-shadow:0 0 0 2px var(--line),0 4px 16px #6b4a2038}
 .cd>img{width:100%;height:100%;display:block;clip-path:circle(47.8%);user-select:none;-webkit-user-drag:none}
 .cd button{position:absolute;border:0;background:none;border-radius:26%;padding:0;-webkit-tap-highlight-color:transparent}
 .cd .z{box-shadow:0 0 0 4px #fff,0 0 0 8px var(--gold)}.cd .x{box-shadow:0 0 0 4px #e3001b;background:#e3001b44}.cd .y{box-shadow:0 0 0 5px #0fae57,0 0 0 9px #fff;animation:pop .35s}
@@ -88,6 +86,8 @@ ol.rank{list-style:none;margin:0;padding:0}
 .wide .rt{grid-column:2;grid-row:1/3}.wide #rv .row{grid-column:1}
 /* phone held sideways: the open card gets the whole screen */
 @media (max-height:480px) and (orientation:landscape){#game:has(#rv:not([hidden])){grid-template-rows:auto minmax(0,1fr)}#game:has(#rv:not([hidden])) :is(.ps,.say){display:none}.wide .rh b{font-size:20px}.wide .rh{gap:4px}}
+/* phones: thin rows on top, so the cards get the space */
+@media (max-width:700px),(max-height:480px){#game{grid-template-rows:auto auto 40px minmax(0,1fr);gap:5px;padding:5px 5px 4px}.gt,.ps{padding:0 5px}.gt .snd{width:40px;height:40px}.say{margin:0 5px;padding:2px 8px;font-size:15px;line-height:1.1}.say img{height:34px;width:34px}.say small{font-size:12px}}
 /* exam */
 .ex{width:100%;max-width:760px;margin:auto;flex:1;display:grid;grid-template-rows:auto auto auto auto 1fr;gap:12px;padding:8px 14px 24px;color:var(--red);align-content:start}
 .gt #xt{min-width:62px;font-size:23px;font-weight:800;color:var(--red)}.gt #xt.low{color:#c4001d}
@@ -110,10 +110,10 @@ table{border-collapse:collapse;width:100%;font-size:15px}td,th{text-align:left;p
 <main id="app"></main>
 <dialog id="dlg"></dialog>
 
-<script src="config.js?v=45"></script>
-<script src="deck.js?v=45"></script>
-<script src="store.js?v=45"></script>
-<script src="sound.js?v=45"></script>
-<script src="app.js?v=45"></script>
+<script src="config.js?v=46"></script>
+<script src="deck.js?v=46"></script>
+<script src="store.js?v=46"></script>
+<script src="sound.js?v=46"></script>
+<script src="app.js?v=46"></script>
 </body>
 </html>

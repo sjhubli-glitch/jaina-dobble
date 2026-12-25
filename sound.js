@@ -95,6 +95,24 @@ const snd = (() => {
     open: t => { chime(8, t, .15); chime(5, t + .15, .15); },
   };
 
+  /* ---- the name of the picture, spoken by the phone's own Hindi voice (no files) ---- */
+  const tts = window.speechSynthesis; let spoke = false, saying = null;
+  const calm = v => { if (ac) music.gain.setTargetAtTime(v ? .28 : .95, ac.currentTime, .15); };                // the music goes soft under the voice
+  function hush() { if (saying) { saying = null; tts.cancel(); calm(false); } }
+  function say(text) {
+    if (!tts || !isOn || document.hidden) return;
+    const all = tts.getVoices(), v = all.find(x => /^hi\b|^hi[-_]/i.test(x.lang));
+    if (all.length && !v) return;                                                  // no Hindi voice on this device: better silent than wrong
+    hush();
+    const u = new SpeechSynthesisUtterance(text); u.lang = 'hi-IN'; if (v) u.voice = v; u.rate = .85; saying = u;
+    u.onend = u.onerror = () => { if (saying === u) { saying = null; calm(false); } };
+    setTimeout(() => { if (saying !== u) return; calm(true); tts.speak(u); }, 450);   // after the small bell
+    setTimeout(() => { if (saying === u) hush(); }, 6000);
+  }
+  // iPhones speak only if the first words were started by a touch
+  function firstWord() { if (spoke || !tts || !isOn) return; spoke = true; tts.getVoices(); const u = new SpeechSynthesisUtterance(' '); u.volume = 0; tts.speak(u); }
+  if (tts) document.addEventListener('click', () => { try { firstWord(); } catch (e) {} }, true);
+
   /* ---- on, off, asleep ---- */
   const live = () => ac && ac.state === 'running' && isOn && !document.hidden;
   function sync() { if (ac) try { (isOn && !document.hidden ? ac.resume() : ac.suspend())?.catch?.(() => {}); } catch (e) {} }
@@ -113,12 +131,13 @@ const snd = (() => {
   return {
     log: [],
     scene: safe(p => { if (PAGE[p]) set(PAGE[p]); }),
-    mood: safe(set),
+    mood: safe(m => { if (m !== 'read' && m !== mood) hush(); set(m); }),
+    say: safe(say),
     quiet() {},                                            // an older saved copy of the game still calls this
     play: safe(function (n, x) { snd.log.push(n); if (snd.log.length > 60) snd.log.shift(); if (n === 'win' || n === 'end') once(n); else if (live()) FX[n](ac.currentTime + .01, x); }),
     button() {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'snd'; paint(b);
-      b.onclick = safe(() => { isOn = !isOn; try { localStorage.setItem('jd-sound', isOn ? '1' : '0'); } catch (e) {} wake(); sync(); apply(); paint(b); });
+      b.onclick = safe(() => { isOn = !isOn; if (!isOn) hush(); try { localStorage.setItem('jd-sound', isOn ? '1' : '0'); } catch (e) {} wake(); sync(); apply(); paint(b); });
       return b;
     },
     state: () => ({ mood, ctx: ac?.state, playing: Object.fromEntries(Object.entries(voices).map(([n, v]) => [n, +v.g.gain.value.toFixed(2)])), shot: !!shot, decoded: Object.keys(bufs).join() }),
