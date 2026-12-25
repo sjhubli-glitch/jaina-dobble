@@ -322,9 +322,9 @@ function frame() {
   const ans = R.answers?.['r' + n] || {}, up = now > at + m.limit * 1000;
   if (up && !ans[S.uid] && g.sent !== n) send(n, -1);
   const first = m.mode === 'classic' && firstIn(R, n);
-  const all = live.length && live.every(p => ans[p[0]]);
-  // speed: the clock always runs out, even when everyone has answered. classic has no clock: the first right answer ends the round
-  if (won || (all && (up || m.mode === 'classic')) || (first && now - at >= first.t) || now > at + m.limit * 1000 + GRACE) {
+  // the round ends as soon as every player (the computer too) has finished, or when the clock runs out. classic: the first right answer ends it
+  const all = live.length && live.every(p => ans[p[0]]) && (m.mode === 'classic' || up || botDone(R, n, now));
+  if (won || all || (first && now - at >= first.t) || now > at + m.limit * 1000 + GRACE) {
     if (g.moving !== n) { g.moving = n; step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD, ...(won ? { end: n, et: now - at } : {}) })).finally(() => setTimeout(() => { if (g.moving === n) g.moving = 0; }, 1500)); }
   }
 }
@@ -359,6 +359,8 @@ function drawWait(R, live, now) {
   if ($('#st')) $('#st').onclick = async () => { $('#st').disabled = true; const bot = live.length < 2; if (room.key) await S.tx(room.key, c => !c ? null : c.id === room.id ? null : undefined).catch(() => {}); if (room) start(bot); };
 }
 
+/* has the computer finished this round? when it cannot find the picture it gives up near the end */
+const botDone = (R, n, now) => { if (!R.s?.bot) return true; const b = botFor(R.meta, n); return now - R.s.at >= (b.t >= 0 ? b.t : R.meta.limit * 850); };
 const cardHtml = c => `<img src="${pic(`cards/${c}.webp`)}" alt="" draggable="false">` + DECK[c - 1].map(([id, x, y, w, h], i) => `<button data-s="${id}" aria-label="चित्र ${i + 1}" style="left:${x - 1}%;top:${y - 1}%;width:${w + 2}%;height:${h + 2}%"></button>`).join('');
 function drawGame(R, n, playing, now) {
   const g = room, m = R.meta, ready = n === 0, r = Math.max(1, n), [a, b] = g.pairs[r - 1], key = common(a, b);
@@ -374,7 +376,8 @@ function drawGame(R, n, playing, now) {
   const glow = !playing && !ready && R.s.at - now > HOLD;
   if ($('#nc')) $('#nc').textContent = Math.max(1, Math.ceil((R.s.at - now) / 1000));
   const ans = R.answers?.['r' + r] || {}, mine = ans[S.uid] || (g.sent === r ? {} : null);
-  const sig = [r, playing, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, R.s.end, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
+  const bd = playing && m.mode !== 'classic' && !!R.s.bot && botDone(R, r, now);
+  const sig = [r, playing, bd, ready ? Math.ceil((R.s.at - now) / 1000) : '', Object.keys(ans).join(), g.wrong, !!mine, glow, R.s.end, vals(R.players).map(p => p[0] + p[1].off).join()].join('|');
   const part = ready ? 'c' + Math.max(1, Math.ceil((R.s.at - now) / 1000)) : (playing ? 'p' : 'x') + r;
   if (part !== g.part) { g.part = part; sfx.play(ready ? 'count' : playing ? 'go' : 'open', +part.slice(1)); }
   if (!playing) sfx.mood(ready ? 'count' : 'read');   // calm music while the meaning is read
@@ -383,7 +386,7 @@ function drawGame(R, n, playing, now) {
   g.drawn = sig;
   $('#rn').textContent = m.goal ? `राउंड ${r}` : `${r}/${m.rounds}`;
   const t = tally(R, playing ? r - 1 : n);
-  $('#ps').innerHTML = [...t].sort((a, b) => (b.id === S.uid) - (a.id === S.uid)).map(p => `<span class="${p.id === S.uid ? 'me' : ''} ${playing && ans[p.id] ? 'ok' : ''}" ${p.off ? 'style="opacity:.5"' : ''}>${esc(p.name.split(' ')[0])} <b>${p.m}</b>${!playing && !ready ? ` (${p.last > 0 ? '+' : ''}${p.last})` : ''}</span>`).join('');
+  $('#ps').innerHTML = [...t].sort((a, b) => (b.id === S.uid) - (a.id === S.uid)).map(p => `<span class="${p.id === S.uid ? 'me' : ''} ${playing && (p.id === BOT ? bd : ans[p.id]) ? 'ok' : ''}" ${p.off ? 'style="opacity:.5"' : ''}>${esc(p.name.split(' ')[0])} <b>${p.m}</b>${!playing && !ready ? ` (${p.last > 0 ? '+' : ''}${p.last})` : ''}</span>`).join('');
   if (newRound) {
     g.cards = r + (ready ? 'c' : '');
     [['#ca', a], ['#cb', b]].forEach(([s, c]) => {
@@ -397,7 +400,7 @@ function drawGame(R, n, playing, now) {
   if (!playing && !ready) $$(`#game [data-s="${key}"]`).forEach(x => x.className = 'y');
   if (ready) { const c = Math.max(1, Math.ceil((R.s.at - now) / 1000)); $$('.cnt').forEach(x => x.textContent = c); say.textContent = m.goal ? `जो पहले ${m.goal} अंक बनाए, वही जीतेगा!` : R.s.bot ? 'कंप्यूटर के साथ मुकाबला। तैयार?' : 'सब तैयार? दोनों कार्ड में एक जैसा चित्र दबाएँ।'; return; }
   if (playing) {
-    if (mine) { say.textContent = g.hit === r ? 'सही! समय पूरा होने पर उत्तर और अर्थ दिखेगा।' : '3 गलत टैप। समय पूरा होने पर उत्तर दिखेगा।'; say.classList.add(g.hit === r ? 'good' : 'bad'); }
+    if (mine) { say.textContent = g.hit === r ? 'सही! सबके खेलते ही उत्तर और अर्थ दिखेगा।' : '3 गलत टैप। सबके खेलते ही उत्तर दिखेगा।'; say.classList.add(g.hit === r ? 'good' : 'bad'); }
     else if (g.wrong) { say.textContent = `गलत चित्र (−${m.w})। ${3 - g.wrong} मौके बाकी।`; say.classList.add('bad'); }
     else say.textContent = 'दोनों कार्ड में एक जैसा चित्र दबाएँ';
     return;
@@ -458,7 +461,8 @@ async function driveCrowd() {
     if (n > lastOf(R)) { if (now >= at) { crowd.delete(id); if (m.ev) await saveTest(id, R, tally(R, lastOf(R))); } continue; }
     if (now < at) continue;
     simulate(R, n, true, now, id);
-    if (now > at + m.limit * 1000 + 600) await step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD, ...(m.goal && tally(R, n).some(p => p.m >= m.goal) ? { end: n } : {}) }), id);
+    const ans = R.answers?.['r' + n] || {}, all = live.length && live.every(p => ans[p[0]]) && botDone(R, n, now);
+    if (all || now > at + m.limit * 1000 + 600) await step(n, c => ({ ...c, n: n + 1, at: S.now() + GLOW + HOLD, ...(m.goal && tally(R, n).some(p => p.m >= m.goal) ? { end: n } : {}) }), id);
   }
 }
 function tap(el, id, key) {
